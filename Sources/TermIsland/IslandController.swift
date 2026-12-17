@@ -1,0 +1,156 @@
+import AppKit
+import Combine
+import SwiftUI
+
+/// 刘海区域的尺寸信息。
+struct NotchMetrics: Equatable {
+    var screenFrame: NSRect
+    var notchWidth: CGFloat
+    var notchHeight: CGFloat
+    var hasNotch: Bool
+
+    static func current() -> NotchMetrics {
+        let screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.main ?? NSScreen.screens[0]
+        let f = screen.frame
+        if screen.safeAreaInsets.top > 0,
+           let l = screen.auxiliaryTopLeftArea, let r = screen.auxiliaryTopRightArea {
+            return NotchMetrics(screenFrame: f,
+                                notchWidth: f.width - l.width - r.width,
+                                notchHeight: screen.safeAreaInsets.top,
+                                hasNotch: true)
+        }
+        // 没有刘海的屏幕：在菜单栏中间放一个药丸
+        return NotchMetrics(screenFrame: f, notchWidth: 160,
+                            notchHeight: max(NSStatusBar.system.thickness, 24), hasNotch: false)
+    }
+}
+
+/// 灵动岛的界面状态与尺寸计算。
+@MainActor
+final class IslandUI: ObservableObject {
+    @Published var metrics = NotchMetrics.current()
+    @Published var expanded = false
+
+    static let canvas = NSSize(width: 560, height: 520)   // 窗口固定画布
+    static let sideWidth: CGFloat = 62
+    static let rowHeight: CGFloat = 46
+    static let expandedWidth: CGFloat = 500
+
+    func size(model: StatusModel) -> CGSize {
+        let m = metrics
+        if expanded {
+            let rows = max(model.visibleItems.count, 1) + (model.lastError != nil ? 1 : 0)
+            let h = m.notchHeight + CGFloat(rows) * Self.rowHeight + 14
+            return CGSize(width: Self.expandedWidth, height: min(h, Self.canvas.height))
+        }
+        if model.flash != nil {
+            return CGSize(width: 440, height: m.notchHeight + 52)
+        }
+        let side = (model.agentCount > 0 || model.lastError != nil) ? Self.sideWidth : 0
+        return CGSize(width: m.notchWidth + side * 2, height: m.notchHeight)
+    }
+
+    /// 当前形状在屏幕坐标中的矩形，用于鼠标命中判断。
+    func shapeRect(model: StatusModel) -> NSRect {
+        let s = size(model: model)
+        let f = metrics.screenFrame
+        return NSRect(x: f.midX - s.width / 2, y: f.maxY - s.height, width: s.width, height: s.height)
+    }
+}
+
+final class IslandPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+@MainActor
+final class IslandController {
+    let model = StatusModel()
+    let ui = IslandUI()
+    private var panel: IslandPanel!
+    private var monitors: [Any] = []
+    private var collapseWork: DispatchWorkItem?
+    private var cancellables = Set<AnyCancellable>()
+
+    func start() {
+        let panel = IslandPanel(contentRect: .zero,
+                                styleMask: [.borderless, .nonactivatingPanel],
+                                backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        panel.isMovable = false
+        panel.ignoresMouseEvents = true
+        let host = NSHostingView(rootView: IslandView(model: model, ui: ui, controller: self))
+        host.sizingOptions = []
+        panel.contentView = host
+        self.panel = panel
+        layoutPanel()
+        panel.orderFrontRegardless()
+
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                self?.ui.metrics = NotchMetrics.current()
+                self?.layoutPanel()
+            }
+        }
+
+        let handler: (NSEvent) -> Void = { [weak self] _ in
+            Task { @MainActor in self?.updateHover() }
+        }
+        if let g = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged], handler: handler) {
+            monitors.append(g)
+        }
+        if let l = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged], handler: { e in
+            handler(e); return e
+        }) {
+            monitors.append(l)
+        }
+        // 尺寸变化（条目数、提示）后重新判断命中区域
+        model.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.updateHover() }
+            .store(in: &cancellables)
+
+        model.start()
+    }
+
+    private func layoutPanel() {
+        let f = ui.metrics.screenFrame
+        let c = IslandUI.canvas
+        panel.setFrame(NSRect(x: f.midX - c.width / 2, y: f.maxY - c.height, width: c.width, height: c.height),
+                       display: true)
+    }
+
+    private func updateHover() {
+        let p = NSEvent.mouseLocation
+        let inside = ui.shapeRect(model: model).insetBy(dx: -2, dy: -2).contains(p)
+        panel.ignoresMouseEvents = !inside
+        if inside {
+            collapseWork?.cancel()
+            collapseWork = nil
+            if !ui.expanded {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { ui.expanded = true }
+            }
+        } else if ui.expanded, collapseWork == nil {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.collapseWork = nil
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { self.ui.expanded = false }
+                self.updateHover()
+            }
+            collapseWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+        }
+    }
+
+    func open(_ item: TermItem) {
+        model.open(item)
+        collapseWork?.cancel()
+        collapseWork = nil
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { ui.expanded = false }
+    }
+}

@@ -1,0 +1,110 @@
+import Foundation
+
+/// 一个 Terminal.app 标签页的原始快照。
+struct TabSnapshot: Decodable {
+    let wid: Int          // window id
+    let widx: Int         // window index（1 = 最前）
+    let wname: String     // 窗口标题，形如 "目录 — 自定义标题 — 进程 — 尺寸"
+    let mini: Bool        // 是否最小化
+    let ti: Int           // tab index，从 1 开始
+    let tty: String
+    let title: String     // tab 的 custom title（agent 写入的标题）
+    let procs: [String]
+    let selected: Bool
+    let tail: [String]    // 屏幕末尾若干非空行（仅 agent 标签页）
+}
+
+/// 通过 JXA 读取 Terminal.app 的窗口与标签页状态。只读，不改变终端。
+enum TerminalProbe {
+    static let agentNames = ["claude", "codex", "opencode"]
+
+    private static let script = """
+    (() => {
+      const T = Application('Terminal');
+      if (!T.running()) return '[]';
+      const agents = [\(agentNames.map { "'\($0)'" }.joined(separator: ","))];
+      const out = [];
+      const wins = T.windows();
+      for (let i = 0; i < wins.length; i++) {
+        const w = wins[i];
+        let wid, wname, widx, mini, tabs;
+        try {
+          wid = w.id(); wname = w.name(); widx = w.index(); mini = w.miniaturized(); tabs = w.tabs();
+        } catch (e) { continue; }
+        for (let j = 0; j < tabs.length; j++) {
+          const t = tabs[j];
+          try {
+            const procs = t.processes();
+            const isAgent = procs.some(p => agents.includes(p));
+            let tail = [];
+            if (isAgent) {
+              const lines = t.contents().split('\\n').filter(l => l.trim().length);
+              tail = lines.slice(-10);
+            }
+            out.push({ wid, widx, wname, mini, ti: j + 1, tty: t.tty(),
+                       title: t.customTitle() || '', procs, selected: t.selected(), tail });
+          } catch (e) {}
+        }
+      }
+      return JSON.stringify(out);
+    })()
+    """
+
+    /// 同步执行，调用方需放在后台线程。
+    static func snapshot() -> Result<[TabSnapshot], Error> {
+        let output = runOSA(language: "JavaScript", source: script)
+        switch output {
+        case .failure(let e): return .failure(e)
+        case .success(let text):
+            do {
+                let data = Data(text.utf8)
+                return .success(try JSONDecoder().decode([TabSnapshot].self, from: data))
+            } catch {
+                return .failure(error)
+            }
+        }
+    }
+
+    /// 把指定窗口、标签页切到最前。
+    static func focus(windowID: Int, tabIndex: Int) {
+        let src = """
+        tell application "Terminal"
+            try
+                set w to window id \(windowID)
+                if miniaturized of w then set miniaturized of w to false
+                set selected tab of w to tab \(tabIndex) of w
+                set index of w to 1
+                set frontmost of w to true
+            end try
+            activate
+        end tell
+        """
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = runOSA(language: "AppleScript", source: src)
+        }
+    }
+
+    struct OSAError: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    private static func runOSA(language: String, source: String) -> Result<String, Error> {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        p.arguments = ["-l", language, "-e", source]
+        let out = Pipe(), err = Pipe()
+        p.standardOutput = out
+        p.standardError = err
+        do { try p.run() } catch { return .failure(error) }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        let edata = err.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        if p.terminationStatus != 0 {
+            return .failure(OSAError(message: String(decoding: edata, as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)))
+        }
+        return .success(String(decoding: data, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+}

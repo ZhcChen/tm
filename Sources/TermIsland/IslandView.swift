@@ -1,0 +1,242 @@
+import SwiftUI
+
+struct IslandView: View {
+    @ObservedObject var model: StatusModel
+    @ObservedObject var ui: IslandUI
+    let controller: IslandController
+
+    var body: some View {
+        let size = ui.size(model: model)
+        let radius: CGFloat = ui.expanded ? 22 : (model.flash != nil ? 18 : 10)
+        VStack(spacing: 0) {
+            header
+                .frame(height: ui.metrics.notchHeight)
+            if ui.expanded {
+                list
+                    .transition(.opacity)
+            } else if let f = model.flash {
+                FlashRow(item: f)
+                    .transition(.opacity)
+                    .onTapGesture { controller.open(f) }
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .top)
+        .background(
+            UnevenRoundedRectangle(bottomLeadingRadius: radius, bottomTrailingRadius: radius)
+                .fill(Color.black)
+        )
+        .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: radius, bottomTrailingRadius: radius))
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: size)
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: model.flash?.id)
+        .contextMenu { menu }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .environment(\.colorScheme, .dark)
+    }
+
+    // MARK: 顶部：刘海两侧的指示
+
+    private var header: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 6) {
+                if model.lastError != nil {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                } else if model.runningCount > 0 {
+                    Spinner(color: .orange).frame(width: 13, height: 13)
+                    Text("\(model.runningCount)").foregroundStyle(.orange)
+                }
+            }
+            .frame(width: IslandUI.sideWidth - 10, alignment: .leading)
+            .padding(.leading, 14)
+
+            Spacer(minLength: ui.metrics.notchWidth - 20)
+
+            HStack(spacing: 5) {
+                if model.doneCount > 0 {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    Text("\(model.doneCount)").foregroundStyle(.green)
+                } else if model.agentCount > 0 {
+                    Image(systemName: "terminal").foregroundStyle(.secondary)
+                    Text("\(model.agentCount)").foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: IslandUI.sideWidth - 10, alignment: .trailing)
+            .padding(.trailing, 14)
+        }
+        .font(.system(size: 12, weight: .semibold, design: .rounded))
+        .monospacedDigit()
+    }
+
+    // MARK: 展开列表
+
+    private var list: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: 0) {
+                if let err = model.lastError {
+                    ErrorRow(message: err).frame(height: IslandUI.rowHeight)
+                }
+                if model.visibleItems.isEmpty && model.lastError == nil {
+                    Text("没有检测到运行 agent 的终端")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: IslandUI.rowHeight)
+                }
+                ForEach(model.visibleItems) { item in
+                    ItemRow(item: item) { controller.open(item) }
+                        .frame(height: IslandUI.rowHeight)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 8)
+        }
+    }
+
+    @ViewBuilder private var menu: some View {
+        Toggle("显示没有 agent 的终端", isOn: $model.showShells)
+        Button("全部标为已查看") { model.markAllSeen() }
+        Divider()
+        Button("退出 TermIsland") { NSApp.terminate(nil) }
+    }
+}
+
+// MARK: - 行
+
+struct ItemRow: View {
+    let item: TermItem
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                StateIcon(state: item.state).frame(width: 18, height: 18)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(item.project)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                        if item.agent != .none {
+                            Text(item.agent.rawValue)
+                                .font(.system(size: 9, weight: .medium))
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(Capsule().fill(Color.white.opacity(0.12)))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if !item.title.isEmpty, item.title != item.project {
+                        Text(item.title)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .lineLimit(1)
+                Spacer(minLength: 8)
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                    Text(statusText(now: ctx.date))
+                        .font(.system(size: 11, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(statusColor)
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(maxHeight: .infinity)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(hover ? 0.10 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+    }
+
+    private func statusText(now: Date) -> String {
+        let d = formatDuration(now.timeIntervalSince(item.since))
+        switch item.state {
+        case .running: return "运行中 \(d)"
+        case .doneUnseen: return "完成 \(d)前"
+        case .idle: return "空闲"
+        case .shell: return ""
+        }
+    }
+
+    private var statusColor: Color {
+        switch item.state {
+        case .running: return .orange
+        case .doneUnseen: return .green
+        default: return .secondary
+        }
+    }
+}
+
+struct FlashRow: View {
+    let item: TermItem
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 18)).foregroundStyle(.green)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("\(item.project) 已完成").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                if !item.title.isEmpty {
+                    Text(item.title).font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+            }
+            .lineLimit(1)
+            Spacer()
+        }
+        .padding(.horizontal, 18)
+        .frame(height: 52)
+        .contentShape(Rectangle())
+    }
+}
+
+struct ErrorRow: View {
+    let message: String
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "lock.fill").foregroundStyle(.yellow)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(isPermission ? "需要授权读取「终端」" : "读取终端状态失败")
+                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                Text(isPermission ? "系统设置 → 隐私与安全性 → 自动化 → 允许控制「终端」" : message)
+                    .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 8)
+    }
+    private var isPermission: Bool { message.contains("-1743") || message.contains("Not authorized") || message.contains("不允许") }
+}
+
+struct StateIcon: View {
+    let state: AgentState
+    var body: some View {
+        switch state {
+        case .running:
+            Spinner(color: .orange)
+        case .doneUnseen:
+            Image(systemName: "checkmark.circle.fill").resizable().foregroundStyle(.green)
+        case .idle:
+            Image(systemName: "circle").resizable().foregroundStyle(.secondary)
+        case .shell:
+            Image(systemName: "terminal").resizable().scaledToFit().foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct Spinner: View {
+    let color: Color
+    @State private var spin = false
+    var body: some View {
+        Circle()
+            .trim(from: 0.15, to: 0.85)
+            .stroke(color, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+            .rotationEffect(.degrees(spin ? 360 : 0))
+            .animation(.linear(duration: 0.9).repeatForever(autoreverses: false), value: spin)
+            .onAppear { spin = true }
+    }
+}
+
+func formatDuration(_ t: TimeInterval) -> String {
+    let s = max(0, Int(t))
+    if s < 60 { return "\(s)s" }
+    if s < 3600 { return "\(s / 60)m\(String(format: "%02d", s % 60))s" }
+    return "\(s / 3600)h\(String(format: "%02d", (s % 3600) / 60))m"
+}
