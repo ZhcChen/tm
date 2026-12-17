@@ -31,7 +31,20 @@ final class IslandUI: ObservableObject {
     @Published var metrics = NotchMetrics.current()
     @Published var expanded = false
 
-    static let canvas = NSSize(width: 560, height: 520)   // 窗口固定画布
+    static let canvasWidth: CGFloat = 560
+
+    /// 窗口画布：宽度固定，高度 = 屏幕高度 × 设置里的比例（透明部分不接收鼠标）。
+    var canvas: NSSize {
+        let f = max(0.3, min(0.95, AppSettings.shared.islandMaxFraction))
+        return NSSize(width: Self.canvasWidth, height: (metrics.screenFrame.height * f).rounded())
+    }
+
+    /// 展开时列表内容是否超出可视高度（用于底部渐隐提示）。
+    func listOverflows(model: StatusModel) -> Bool {
+        let rows = max(model.visibleItems.count, 1) + (model.lastError != nil ? 1 : 0)
+        let full = metrics.notchHeight + CGFloat(rows) * Self.rowHeight + 14 + Self.footerHeight
+        return full > canvas.height
+    }
     static let sideWidth: CGFloat = 62
 
     /// 同时有前台运行和后台运行时，左侧要放两组计数，加宽一些。
@@ -50,7 +63,7 @@ final class IslandUI: ObservableObject {
         if expanded {
             let rows = max(model.visibleItems.count, 1) + (model.lastError != nil ? 1 : 0)
             let h = m.notchHeight + CGFloat(rows) * Self.rowHeight + 14 + Self.footerHeight
-            return CGSize(width: Self.expandedWidth, height: min(h, Self.canvas.height))
+            return CGSize(width: Self.expandedWidth, height: min(h, canvas.height))
         }
         if model.flash != nil {
             return CGSize(width: 440, height: m.notchHeight + 52)
@@ -127,6 +140,14 @@ final class IslandController {
 
         model.start()
 
+        // 最大高度设置变化时重新布置窗口画布
+        AppSettings.shared.$islandMaxFraction
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.layoutPanel() }
+            .store(in: &cancellables)
+
         // 调试：TI_DEBUG_SECTION=设置 等，后台打开主界面并把窗口号写到 /tmp/termisland-debug-window
         if let name = ProcessInfo.processInfo.environment["TI_DEBUG_SECTION"],
            let sec = MainSection.allCases.first(where: { $0.rawValue == name || "\($0)" == name }) {
@@ -142,7 +163,7 @@ final class IslandController {
 
     private func layoutPanel() {
         let f = ui.metrics.screenFrame
-        let c = IslandUI.canvas
+        let c = ui.canvas
         panel.setFrame(NSRect(x: f.midX - c.width / 2, y: f.maxY - c.height, width: c.width, height: c.height),
                        display: true)
     }

@@ -568,6 +568,9 @@ struct SettingsView: View {
                         ForEach(AppSettings.collapseOptions, id: \.0) { Text($0.1).tag($0.0) }
                     }
                     Toggle("刘海左侧显示后台运行数", isOn: $settings.showBackgroundCount)
+                    Picker("展开后的最大高度", selection: $settings.islandMaxFraction) {
+                        ForEach(AppSettings.islandHeightOptions, id: \.0) { Text($0.1).tag($0.0) }
+                    }
                 }
                 Section("启动") {
                     Toggle("登录时自动启动", isOn: Binding(

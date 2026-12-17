@@ -16,10 +16,13 @@ final class AppSettings: ObservableObject {
     @Published var collapseDelay: Double { didSet { d.set(collapseDelay, forKey: "collapseDelay") } }
     @Published var notifyTurnEnd: Bool { didSet { d.set(notifyTurnEnd, forKey: "notifyTurnEnd") } }
     @Published var showBackgroundCount: Bool { didSet { d.set(showBackgroundCount, forKey: "showBackgroundCount") } }
+    /// 灵动岛展开后的最大高度，占屏幕高度的比例
+    @Published var islandMaxFraction: Double { didSet { d.set(islandMaxFraction, forKey: "islandMaxFraction") } }
     @Published private(set) var launchAtLogin: Bool = false
     @Published private(set) var launchAtLoginError: String?
 
     static let pollOptions: [Double] = [1, 1.5, 2, 3, 5]
+    static let islandHeightOptions: [(Double, String)] = [(0.5, "屏幕高度的 50%"), (0.75, "屏幕高度的 75%（默认）"), (0.9, "屏幕高度的 90%")]
     static let collapseOptions: [(Double, String)] = [(0, "立即"), (0.04, "很快（默认）"), (0.15, "稍缓"), (0.35, "较慢")]
 
     /// 系统自带提示音名称。
@@ -34,7 +37,7 @@ final class AppSettings: ObservableObject {
         d.register(defaults: [
             "pollInterval": 1.5, "playSound": true, "soundName": "Glass",
             "flashOnComplete": true, "showShells": false, "collapseDelay": 0.04,
-            "notifyTurnEnd": true, "showBackgroundCount": true,
+            "notifyTurnEnd": true, "showBackgroundCount": true, "islandMaxFraction": 0.75,
         ])
         pollInterval = d.double(forKey: "pollInterval")
         playSound = d.bool(forKey: "playSound")
@@ -44,6 +47,7 @@ final class AppSettings: ObservableObject {
         collapseDelay = d.double(forKey: "collapseDelay")
         notifyTurnEnd = d.bool(forKey: "notifyTurnEnd")
         showBackgroundCount = d.bool(forKey: "showBackgroundCount")
+        islandMaxFraction = d.double(forKey: "islandMaxFraction")
         refreshLaunchAtLogin()
     }
 

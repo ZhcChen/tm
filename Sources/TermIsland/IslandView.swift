@@ -102,6 +102,18 @@ struct IslandView: View {
             .padding(.horizontal, 10)
             .padding(.bottom, 8)
         }
+        .mask {
+            // 内容超出时底部渐隐，提示还能往下滚
+            if ui.listOverflows(model: model) {
+                VStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(colors: [.black, .black.opacity(0)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 28)
+                }
+            } else {
+                Color.black
+            }
+        }
     }
 
     private var footer: some View {
