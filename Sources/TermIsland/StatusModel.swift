@@ -25,13 +25,24 @@ struct TermItem: Identifiable, Equatable {
     var agent: AgentKind
     var state: AgentState
     var since: Date         // 进入当前状态的时间
-    var runStart: Date?     // 本轮（运行 + 后台）开始时间，用于完成记录
+    var runStart: Date?     // 本轮（运行 + 后台）开始时间
+    var turnEndedAt: Date?  // 本轮前台回合结束时间（之后进入后台运行）
+    var bgDetail: String?   // 后台任务摘要，如 “1 shell”
+    var unseen: Bool        // 回合结束后还没去看（仅后台运行时有意义）
     var isFront: Bool       // 是否是 Terminal 最前窗口的当前标签页
     var reason: String      // 判定依据（诊断用）
     var processes: [String]
+
+    /// 需要你关注：完成未看，或回合结束但还没看
+    var needsAttention: Bool { state == .doneUnseen || (state == .background && unseen) }
+
+    var displayLabel: String {
+        if state == .background && unseen { return "回合结束·未看" }
+        return state.label
+    }
 }
 
-/// 一次“运行 → 完成”事件。
+/// 一轮“运行 → 全部结束”的记录。
 struct CompletionRecord: Identifiable, Equatable {
     let id = UUID()
     let tty: String
@@ -41,8 +52,18 @@ struct CompletionRecord: Identifiable, Equatable {
     let title: String
     let agent: AgentKind
     let startedAt: Date
-    let finishedAt: Date
-    var duration: TimeInterval { finishedAt.timeIntervalSince(startedAt) }
+    let turnEndedAt: Date?      // 前台回合结束（有后台任务时才不同于 finishedAt）
+    let finishedAt: Date        // 前台 + 后台全部结束
+    var foregroundDuration: TimeInterval { (turnEndedAt ?? finishedAt).timeIntervalSince(startedAt) }
+    var backgroundDuration: TimeInterval? { turnEndedAt.map { finishedAt.timeIntervalSince($0) } }
+}
+
+/// 灵动岛短暂展开的提示。
+struct FlashEvent: Equatable {
+    enum Kind: Equatable { case completed, turnEnded }
+    let kind: Kind
+    let item: TermItem
+    let id = UUID()
 }
 
 @MainActor
@@ -52,8 +73,7 @@ final class StatusModel: ObservableObject {
     @Published private(set) var lastError: String?
     @Published private(set) var lastPollAt: Date?
     @Published private(set) var lastPollDuration: TimeInterval = 0
-    /// 最近一次完成事件，用于灵动岛短暂展开提示。
-    @Published private(set) var flash: TermItem?
+    @Published private(set) var flash: FlashEvent?
 
     let settings = AppSettings.shared
     private var timer: Timer?
@@ -63,22 +83,29 @@ final class StatusModel: ObservableObject {
     private var idleStreak: [String: Int] = [:]
     private var flashTask: Task<Void, Never>?
     private var cancellables = Set<AnyCancellable>()
+    var muted = false          // 自测时不发声
     static let historyLimit = 500
+    static let turnEndSound = "Tink"
 
     var visibleItems: [TermItem] {
         let list = settings.showShells ? items : items.filter { $0.agent != .none }
-        return list.sorted { a, b in
-            if a.state.rank != b.state.rank { return a.state.rank < b.state.rank }
-            return a.since > b.since
-        }
+        return list.sorted(by: Self.order)
     }
+
+    static func order(_ a: TermItem, _ b: TermItem) -> Bool {
+        if a.needsAttention != b.needsAttention { return a.needsAttention }
+        if a.state.rank != b.state.rank { return a.state.rank < b.state.rank }
+        return a.since > b.since
+    }
+
     var runningCount: Int { items.filter { $0.state == .running }.count }
     var backgroundCount: Int { items.filter { $0.state == .background }.count }
     var doneCount: Int { items.filter { $0.state == .doneUnseen }.count }
+    var turnEndUnseenCount: Int { items.filter { $0.state == .background && $0.unseen }.count }
     var agentCount: Int { items.filter { $0.agent != .none }.count }
 
     func start() {
-        // 设置变化需要刷新界面（是否显示普通终端）
+        // 设置变化需要刷新界面
         settings.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
@@ -110,19 +137,20 @@ final class StatusModel: ObservableObject {
     }
 
     func markAllSeen() {
-        for i in items.indices where items[i].state == .doneUnseen {
-            items[i].state = .idle
-        }
+        for i in items.indices { Self.clearAttention(&items[i]) }
     }
 
     func clearHistory() { history.removeAll() }
 
     func refreshNow() { poll() }
 
-    private func markSeen(_ id: String) {
-        if let i = items.firstIndex(where: { $0.id == id }), items[i].state == .doneUnseen {
-            items[i].state = .idle
-        }
+    func markSeen(_ id: String) {
+        if let i = items.firstIndex(where: { $0.id == id }) { Self.clearAttention(&items[i]) }
+    }
+
+    private static func clearAttention(_ item: inout TermItem) {
+        if item.state == .doneUnseen { item.state = .idle }
+        item.unseen = false
     }
 
     private func poll() {
@@ -150,12 +178,17 @@ final class StatusModel: ObservableObject {
         }
     }
 
-    private func apply(_ snaps: [TabSnapshot]) {
+    /// 状态机：
+    /// - 运行 → 后台运行：前台回合结束。没在看时标记“未看”并提醒一次（轻提示音）。
+    /// - 运行/后台运行 → 空闲（连续两次）：本轮全部结束，记入完成记录。
+    ///   若回合结束后已经看过，只记录不提醒；否则按“完成”提醒。
+    func apply(_ snaps: [TabSnapshot]) {
         let now = Date()
         let terminalFront = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.Terminal"
         let old = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var next: [TermItem] = []
-        var completed: [TermItem] = []
+        var completedEvents: [TermItem] = []
+        var turnEndEvents: [TermItem] = []
 
         var seen = Set<String>()
         for s in snaps {
@@ -165,6 +198,7 @@ final class StatusModel: ObservableObject {
             let verdict = agent == .none ? (Activity.idle, "无 agent 进程") : Self.judge(agent: agent, title: s.title, tail: s.tail)
             let isFront = terminalFront && s.widx == 1 && s.selected && !s.mini
             let prev = old[s.tty]
+            let prevActive = prev?.state.isActive == true
 
             var state: AgentState
             if agent == .none {
@@ -181,9 +215,11 @@ final class StatusModel: ObservableObject {
                 idleStreak[s.tty] = streak
                 switch prev?.state {
                 case .some(let p) where p.isActive && streak < 2:
-                    state = p                   // 防抖：连续两次空闲才算完成
+                    state = p                   // 防抖：连续两次空闲才算结束
                 case .some(let p) where p.isActive:
-                    state = isFront ? .idle : .doneUnseen
+                    // 回合结束后已经看过 → 安静结束；否则按完成提醒
+                    let alreadySeen = p == .background && prev?.unseen == false
+                    state = (isFront || alreadySeen) ? .idle : .doneUnseen
                 case .doneUnseen:
                     state = isFront ? .idle : .doneUnseen
                 default:
@@ -192,21 +228,44 @@ final class StatusModel: ObservableObject {
             }
 
             let since = (prev?.state == state) ? prev!.since : now
-            let runStart: Date? = state.isActive ? (prev?.state.isActive == true ? (prev?.runStart ?? prev!.since) : now) : nil
+            let runStart: Date? = state.isActive ? (prevActive ? (prev?.runStart ?? prev!.since) : now) : nil
+
+            // 回合结束：运行 → 后台运行
+            let turnJustEnded = !firstPoll && prev?.state == .running && state == .background
+            var turnEndedAt: Date? = nil
+            var unseen = false
+            switch state {
+            case .background:
+                turnEndedAt = turnJustEnded ? now : (prev?.turnEndedAt ?? (prevActive ? nil : now))
+                unseen = turnJustEnded ? !isFront : ((prev?.unseen ?? false) && !isFront)
+            case .running:
+                // 后台运行中又开始新回合：保留本轮已记的回合结束时间无意义，清空
+                turnEndedAt = nil
+            default:
+                break
+            }
+
             let item = TermItem(
                 id: s.tty, windowID: s.wid, tabIndex: s.ti,
                 project: Self.project(from: s.wname),
                 title: Self.cleanTitle(s.title),
-                agent: agent, state: state, since: since, runStart: runStart, isFront: isFront,
+                agent: agent, state: state, since: since, runStart: runStart,
+                turnEndedAt: turnEndedAt,
+                bgDetail: state == .background ? Self.bgDetail(from: verdict.1) : nil,
+                unseen: unseen, isFront: isFront,
                 reason: verdict.1, processes: s.procs)
 
-            // 运行 → 完成（无论是否正在看着该终端，都记入历史）
+            if turnJustEnded && unseen { turnEndEvents.append(item) }
+
+            // 本轮全部结束（无论是否正在看着该终端，都记入历史）
             if !firstPoll, let prev, prev.state.isActive, state == .doneUnseen || state == .idle {
                 history.insert(CompletionRecord(
                     tty: item.id, windowID: item.windowID, tabIndex: item.tabIndex,
                     project: item.project, title: item.title, agent: item.agent,
-                    startedAt: prev.runStart ?? prev.since, finishedAt: now), at: 0)
-                if state == .doneUnseen { completed.append(item) }
+                    startedAt: prev.runStart ?? prev.since,
+                    turnEndedAt: prev.state == .background ? prev.turnEndedAt : nil,
+                    finishedAt: now), at: 0)
+                if state == .doneUnseen { completedEvents.append(item) }
             }
             next.append(item)
         }
@@ -217,19 +276,32 @@ final class StatusModel: ObservableObject {
         items = next
         firstPoll = false
 
-        if let c = completed.first {
-            if settings.playSound { NSSound(named: NSSound.Name(settings.soundName))?.play() }
-            if settings.flashOnComplete { showFlash(c) }
+        // 完成优先于回合结束
+        if let c = completedEvents.first {
+            if settings.playSound && !muted { NSSound(named: NSSound.Name(settings.soundName))?.play() }
+            if settings.flashOnComplete { showFlash(FlashEvent(kind: .completed, item: c)) }
+        } else if let t = turnEndEvents.first, settings.notifyTurnEnd {
+            if settings.playSound && !muted { NSSound(named: NSSound.Name(Self.turnEndSound))?.play() }
+            if settings.flashOnComplete { showFlash(FlashEvent(kind: .turnEnded, item: t)) }
         }
     }
 
-    private func showFlash(_ item: TermItem) {
+    private func showFlash(_ event: FlashEvent) {
         flashTask?.cancel()
-        flash = item
+        flash = event
         flashTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 3_500_000_000)
             if !Task.isCancelled { self.flash = nil }
         }
+    }
+
+    /// 从判定依据里取出后台任务摘要：「1 shell」「1 background terminal」。
+    static func bgDetail(from reason: String) -> String? {
+        guard let a = reason.firstIndex(of: "「"), let b = reason.lastIndex(of: "」"), a < b else { return nil }
+        var s = String(reason[reason.index(after: a)..<b])
+        if let r = s.range(of: " running") { s = String(s[..<r.lowerBound]) }
+        if s.contains("to manage") { return "后台任务" }
+        return s
     }
 
     // MARK: - 判定规则

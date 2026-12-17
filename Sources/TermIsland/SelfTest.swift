@@ -34,9 +34,79 @@ enum SelfTest {
              tail: ["┃  Build · DeepSeek", "~/apps/ds"], expect: .idle),
     ]
 
+    // MARK: 状态机场景
+
+    static func snap(_ tail: [String], title: String = "✳ t") -> [TabSnapshot] {
+        [TabSnapshot(wid: 1, widx: 2, wname: "proj — x", mini: false, ti: 1, tty: "/dev/ttysT",
+                     title: title, procs: ["login", "-zsh", "claude"], selected: true, tail: tail)]
+    }
+    static let fgRun = ["❯ ", "  ⏵⏵ bypass permissions on · esc to interrupt"]
+    static let bgRun = ["❯ ", "  ⏵⏵ bypass permissions on · 1 shell · ↓ to manage"]
+    static let idle = ["❯ ", "  ⏵⏵ bypass permissions on (shift+tab to cycle)"]
+
+    @MainActor
+    static func scenarios() -> Bool {
+        var ok = true
+        func check(_ name: String, _ cond: Bool) {
+            ok = ok && cond
+            print("\(cond ? "PASS" : "FAIL")  \(name)")
+        }
+
+        // A：运行 → 回合结束(后台) 未看 → 全部结束 → 完成提醒
+        do {
+            let m = StatusModel(); m.muted = true
+            m.apply(snap(idle))                       // 首轮
+            m.apply(snap(fgRun, title: "◐ t"))
+            check("A 运行中", m.items[0].state == .running)
+            m.apply(snap(bgRun))
+            check("A 回合结束 → 后台运行且未看", m.items[0].state == .background && m.items[0].unseen)
+            check("A 回合结束提醒（turnEnded）", m.flash?.kind == .turnEnded)
+            check("A 后台摘要为 1 shell", m.items[0].bgDetail == "1 shell")
+            m.apply(snap(idle))
+            check("A 空闲一次仍保持后台（防抖）", m.items[0].state == .background)
+            m.apply(snap(idle))
+            check("A 全部结束 → 完成未看", m.items[0].state == .doneUnseen)
+            check("A 完成提醒（completed）", m.flash?.kind == .completed)
+            check("A 记录含回合结束时间与后台时长",
+                  m.history.count == 1 && m.history[0].turnEndedAt != nil && m.history[0].backgroundDuration != nil)
+        }
+        // B：回合结束后已看过 → 后台结束时安静收尾
+        do {
+            let m = StatusModel(); m.muted = true
+            m.apply(snap(idle))
+            m.apply(snap(fgRun, title: "◐ t"))
+            m.apply(snap(bgRun))
+            m.markSeen("/dev/ttysT")
+            check("B 看过后不再未看", m.items[0].unseen == false && m.items[0].state == .background)
+            m.apply(snap(bgRun))
+            check("B 下一轮仍保持已看", m.items[0].unseen == false)
+            let flashBefore = m.flash?.id
+            m.apply(snap(idle)); m.apply(snap(idle))
+            check("B 全部结束 → 空闲（不再标未看）", m.items[0].state == .idle)
+            check("B 不弹新的完成提醒", m.flash?.id == flashBefore)
+            check("B 仍记入完成记录", m.history.count == 1)
+        }
+        // C：没有后台任务的普通完成
+        do {
+            let m = StatusModel(); m.muted = true
+            m.apply(snap(idle))
+            m.apply(snap(fgRun, title: "◐ t"))
+            m.apply(snap(idle)); m.apply(snap(idle))
+            check("C 完成未看", m.items[0].state == .doneUnseen)
+            check("C 记录无回合结束时间", m.history.count == 1 && m.history[0].turnEndedAt == nil)
+        }
+        // D：启动时就处于后台运行，不应提醒
+        do {
+            let m = StatusModel(); m.muted = true
+            m.apply(snap(bgRun))
+            check("D 启动即后台运行：不标未看、不提醒", m.items[0].state == .background && !m.items[0].unseen && m.flash == nil)
+        }
+        return ok
+    }
+
     @MainActor
     static func run() -> Bool {
-        var ok = true
+        var ok = scenarios()
         for c in cases {
             let (got, why) = StatusModel.judge(agent: c.agent, title: c.title, tail: c.tail)
             let pass = got == c.expect

@@ -36,7 +36,7 @@ final class IslandUI: ObservableObject {
 
     /// 同时有前台运行和后台运行时，左侧要放两组计数，加宽一些。
     static func side(_ model: StatusModel) -> CGFloat {
-        model.runningCount > 0 && model.backgroundCount > 0 ? 92 : sideWidth
+        model.runningCount > 0 && model.backgroundCount > 0 && AppSettings.shared.showBackgroundCount ? 92 : sideWidth
     }
     static let rowHeight: CGFloat = 46
     static let expandedWidth: CGFloat = 500

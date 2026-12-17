@@ -19,9 +19,9 @@ struct IslandView: View {
                     .frame(height: IslandUI.footerHeight)
                     .transition(.opacity)
             } else if let f = model.flash {
-                FlashRow(item: f)
+                FlashRow(event: f)
                     .transition(.opacity)
-                    .onTapGesture { controller.open(f) }
+                    .onTapGesture { controller.open(f.item) }
             }
         }
         .frame(width: size.width, height: size.height, alignment: .top)
@@ -49,7 +49,7 @@ struct IslandView: View {
                         Spinner(color: .orange).frame(width: 13, height: 13)
                         Text("\(model.runningCount)").foregroundStyle(.orange)
                     }
-                    if model.backgroundCount > 0 {
+                    if model.backgroundCount > 0 && settings.showBackgroundCount {
                         Spinner(color: AgentState.backgroundTint, period: 2.2).frame(width: 11, height: 11)
                         Text("\(model.backgroundCount)").foregroundStyle(AgentState.backgroundTint)
                     }
@@ -63,7 +63,10 @@ struct IslandView: View {
             HStack(spacing: 5) {
                 if model.doneCount > 0 {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                    Text("\(model.doneCount)").foregroundStyle(.green)
+                    Text("\(model.doneCount + model.turnEndUnseenCount)").foregroundStyle(.green)
+                } else if model.turnEndUnseenCount > 0 {
+                    Image(systemName: "bell.fill").foregroundStyle(AgentState.backgroundTint)
+                    Text("\(model.turnEndUnseenCount)").foregroundStyle(AgentState.backgroundTint)
                 } else if model.agentCount > 0 {
                     Image(systemName: "terminal").foregroundStyle(.secondary)
                     Text("\(model.agentCount)").foregroundStyle(.secondary)
@@ -184,10 +187,22 @@ struct ItemRow: View {
                 .lineLimit(1)
                 Spacer(minLength: 8)
                 TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                    Text(statusText(now: ctx.date))
-                        .font(.system(size: 11, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(statusColor)
+                    HStack(spacing: 5) {
+                        if item.state == .background && item.unseen {
+                            Circle().fill(AgentState.backgroundTint).frame(width: 6, height: 6)
+                        }
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text(statusText(now: ctx.date))
+                                .font(.system(size: 11, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(statusColor)
+                            if item.state == .background {
+                                Text(item.unseen ? "回合已结束 · 未看" : "回合已结束")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                 }
             }
             .padding(.horizontal, 8)
@@ -203,7 +218,7 @@ struct ItemRow: View {
         let d = formatDuration(now.timeIntervalSince(item.since))
         switch item.state {
         case .running: return "运行中 \(d)"
-        case .background: return "后台运行 \(d)"
+        case .background: return "后台 \(item.bgDetail ?? "任务") · \(d)"
         case .doneUnseen: return "完成 \(d)前"
         case .idle: return "空闲"
         case .shell: return ""
@@ -221,14 +236,21 @@ struct ItemRow: View {
 }
 
 struct FlashRow: View {
-    let item: TermItem
+    let event: FlashEvent
     var body: some View {
+        let item = event.item
+        let turnEnd = event.kind == .turnEnded
         HStack(spacing: 10) {
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 18)).foregroundStyle(.green)
+            Image(systemName: turnEnd ? "bell.circle.fill" : "checkmark.circle.fill")
+                .font(.system(size: 18))
+                .foregroundStyle(turnEnd ? AgentState.backgroundTint : .green)
             VStack(alignment: .leading, spacing: 1) {
-                Text("\(item.project) 已完成").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
-                if !item.title.isEmpty {
+                Text(turnEnd ? "\(item.project) 回合结束" : "\(item.project) 已完成")
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                if turnEnd {
+                    Text("后台 \(item.bgDetail ?? "任务") 仍在运行")
+                        .font(.system(size: 11)).foregroundStyle(AgentState.backgroundTint)
+                } else if !item.title.isEmpty {
                     Text(item.title).font(.system(size: 11)).foregroundStyle(.secondary)
                 }
             }

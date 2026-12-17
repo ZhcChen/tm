@@ -394,7 +394,7 @@ struct SessionsView: View {
         return base
             .filter { filter.match($0.state) }
             .filter { q.isEmpty || "\($0.project) \($0.title) \($0.agent.rawValue) \($0.id)".lowercased().contains(q) }
-            .sorted { a, b in a.state.rank != b.state.rank ? a.state.rank < b.state.rank : a.since > b.since }
+            .sorted(by: StatusModel.order)
     }
 
     var body: some View {
@@ -412,7 +412,7 @@ struct SessionsView: View {
                 .frame(maxWidth: 480)
                 Spacer()
                 Button("全部标为已看") { model.markAllSeen() }
-                    .disabled(model.doneCount == 0)
+                    .disabled(model.doneCount + model.turnEndUnseenCount == 0)
             }
             .padding(.horizontal, 24)
             .padding(.bottom, 14)
@@ -423,10 +423,13 @@ struct SessionsView: View {
                         TableColumn("状态") { item in
                             HStack(spacing: 6) {
                                 StateIcon(state: item.state).frame(width: 13, height: 13)
-                                Text(item.state.label).foregroundStyle(item.state.color)
+                                Text(item.displayLabel).foregroundStyle(item.state.color)
+                                if item.state == .background, let d = item.bgDetail {
+                                    Text(d).font(.caption).foregroundStyle(.secondary)
+                                }
                             }
                         }
-                        .width(min: 90, ideal: 100, max: 120)
+                        .width(min: 110, ideal: 150, max: 200)
                         TableColumn("目录") { item in Text(item.project).fontWeight(.medium) }
                             .width(min: 90, ideal: 120)
                         TableColumn("Agent") { item in Text(item.agent == .none ? "—" : item.agent.rawValue) }
@@ -482,7 +485,7 @@ struct HistoryView: View {
             }
             Card {
                 Table(model.history, selection: $selection) {
-                    TableColumn("完成时间") { r in
+                    TableColumn("全部结束") { r in
                         Text(r.finishedAt.formatted(date: .omitted, time: .standard)).monospacedDigit()
                     }
                     .width(min: 80, ideal: 90, max: 110)
@@ -494,8 +497,18 @@ struct HistoryView: View {
                         Text(r.title.isEmpty || r.title == r.project ? "—" : r.title).foregroundStyle(.secondary)
                     }
                     .width(min: 140, ideal: 240)
-                    TableColumn("运行时长") { r in Text(formatDuration(r.duration)).monospacedDigit() }
-                        .width(min: 70, ideal: 90, max: 110)
+                    TableColumn("回合结束") { r in
+                        Text(r.turnEndedAt.map { $0.formatted(date: .omitted, time: .standard) } ?? "—")
+                            .monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    .width(min: 70, ideal: 80, max: 100)
+                    TableColumn("前台时长") { r in Text(formatDuration(r.foregroundDuration)).monospacedDigit() }
+                        .width(min: 60, ideal: 75, max: 100)
+                    TableColumn("后台时长") { r in
+                        Text(r.backgroundDuration.map(formatDuration) ?? "—").monospacedDigit()
+                            .foregroundStyle(r.backgroundDuration == nil ? Color.secondary : AgentState.backgroundTint)
+                    }
+                    .width(min: 60, ideal: 75, max: 100)
                 }
                 .scrollContentBackground(.hidden)
                 .contextMenu(forSelectionType: CompletionRecord.ID.self) { ids in
@@ -540,6 +553,7 @@ struct SettingsView: View {
                 }
                 Section("完成提醒") {
                     Toggle("灵动岛弹出完成提示", isOn: $settings.flashOnComplete)
+                Toggle("回合结束（后台仍在跑）时提醒", isOn: $settings.notifyTurnEnd)
                     Toggle("播放提示音", isOn: $settings.playSound)
                     HStack {
                         Picker("提示音", selection: $settings.soundName) {
@@ -553,6 +567,7 @@ struct SettingsView: View {
                     Picker("鼠标移开后收起", selection: $settings.collapseDelay) {
                         ForEach(AppSettings.collapseOptions, id: \.0) { Text($0.1).tag($0.0) }
                     }
+                    Toggle("刘海左侧显示后台运行数", isOn: $settings.showBackgroundCount)
                 }
                 Section("启动") {
                     Toggle("登录时自动启动", isOn: Binding(
@@ -626,7 +641,7 @@ struct DiagnosticsView: View {
                             .font(.system(.body, design: .monospaced))
                     }
                     .width(min: 70, ideal: 80, max: 100)
-                    TableColumn("状态") { i in Text(i.state.label).foregroundStyle(i.state.color) }
+                    TableColumn("状态") { i in Text(i.displayLabel).foregroundStyle(i.state.color) }
                         .width(min: 70, ideal: 80, max: 100)
                     TableColumn("依据") { i in Text(i.reason) }.width(min: 160, ideal: 240)
                     TableColumn("进程") { i in

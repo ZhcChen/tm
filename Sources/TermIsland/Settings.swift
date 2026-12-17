@@ -14,6 +14,8 @@ final class AppSettings: ObservableObject {
     @Published var flashOnComplete: Bool { didSet { d.set(flashOnComplete, forKey: "flashOnComplete") } }
     @Published var showShells: Bool { didSet { d.set(showShells, forKey: "showShells") } }
     @Published var collapseDelay: Double { didSet { d.set(collapseDelay, forKey: "collapseDelay") } }
+    @Published var notifyTurnEnd: Bool { didSet { d.set(notifyTurnEnd, forKey: "notifyTurnEnd") } }
+    @Published var showBackgroundCount: Bool { didSet { d.set(showBackgroundCount, forKey: "showBackgroundCount") } }
     @Published private(set) var launchAtLogin: Bool = false
     @Published private(set) var launchAtLoginError: String?
 
@@ -32,6 +34,7 @@ final class AppSettings: ObservableObject {
         d.register(defaults: [
             "pollInterval": 1.5, "playSound": true, "soundName": "Glass",
             "flashOnComplete": true, "showShells": false, "collapseDelay": 0.04,
+            "notifyTurnEnd": true, "showBackgroundCount": true,
         ])
         pollInterval = d.double(forKey: "pollInterval")
         playSound = d.bool(forKey: "playSound")
@@ -39,6 +42,8 @@ final class AppSettings: ObservableObject {
         flashOnComplete = d.bool(forKey: "flashOnComplete")
         showShells = d.bool(forKey: "showShells")
         collapseDelay = d.double(forKey: "collapseDelay")
+        notifyTurnEnd = d.bool(forKey: "notifyTurnEnd")
+        showBackgroundCount = d.bool(forKey: "showBackgroundCount")
         refreshLaunchAtLogin()
     }
 
