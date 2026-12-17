@@ -26,9 +26,10 @@ jobs:
           BUILD_NUMBER: ${{ github.run_number }}
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          VERSION="$VERSION" ./scripts/build-app.sh
+          VERSION="$VERSION" UNIVERSAL=1 ./scripts/build-app.sh
+          lipo -archs build/TermIsland.app/Contents/MacOS/TermIsland
           codesign --verify --verbose build/TermIsland.app
-          ZIP="TermIsland-${VERSION}-$(uname -m).zip"
+          ZIP="TermIsland-${VERSION}-universal.zip"
           ditto -c -k --keepParent build/TermIsland.app "build/$ZIP"
           shasum -a 256 "build/$ZIP" | tee "build/$ZIP.sha256"
           echo "zip=build/$ZIP" >> "$GITHUB_OUTPUT"
