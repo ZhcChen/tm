@@ -1,11 +1,25 @@
 import AppKit
 import SwiftUI
 
+// MARK: - 窗口：圆角、无边框、系统阴影
+
+/// 无标题栏的卡片窗口。borderless 默认不能成为 key，这里放开以便输入搜索。
+final class CardWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+    /// borderless 没有关闭按钮，⌘W 的 performClose 会直接蜂鸣，改为直接关闭。
+    override func performClose(_ sender: Any?) { close() }
+    override func performMiniaturize(_ sender: Any?) { miniaturize(sender) }
+}
+
 /// 管理主界面窗口。打开时临时切为普通应用（出现在 Dock / ⌘Tab），关闭后回到仅灵动岛。
 @MainActor
 final class MainWindowController: NSObject, NSWindowDelegate {
-    private var window: NSWindow?
+    static let cornerRadius: CGFloat = 18
+
+    private var window: CardWindow?
     private let model: StatusModel
+    private var zoomRestoreFrame: NSRect?
 
     init(model: StatusModel) { self.model = model }
 
@@ -19,28 +33,86 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     func show(section: MainSection = .sessions, activate: Bool = true) {
         if window == nil {
-            let host = NSHostingController(rootView: MainView(model: model, settings: AppSettings.shared,
-                                                             initial: section))
-            let w = NSWindow(contentViewController: host)
-            w.title = "TermIsland"
-            w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-            w.setContentSize(NSSize(width: 980, height: 620))
-            w.minSize = NSSize(width: 760, height: 420)
+            let w = CardWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 640),
+                               styleMask: [.borderless, .resizable, .miniaturizable],
+                               backing: .buffered, defer: false)
+            w.isOpaque = false
+            w.backgroundColor = .clear
+            w.hasShadow = true
+            w.isMovableByWindowBackground = true
             w.isReleasedWhenClosed = false
+            w.minSize = NSSize(width: 780, height: 440)
             w.delegate = self
+            w.title = "TermIsland"
+
+            // 背景：侧边栏毛玻璃，按圆角遮罩
+            let effect = NSVisualEffectView()
+            effect.material = .sidebar
+            effect.blendingMode = .behindWindow
+            effect.state = .active
+            effect.maskImage = Self.roundedMask(radius: Self.cornerRadius)
+            let host = NSHostingView(rootView: MainView(
+                model: model, settings: AppSettings.shared, initial: section,
+                actions: WindowActions(
+                    close: { [weak self] in self?.window?.close() },
+                    minimize: { [weak self] in self?.window?.miniaturize(nil) },
+                    zoom: { [weak self] in self?.toggleZoom() })))
+            host.translatesAutoresizingMaskIntoConstraints = false
+            effect.addSubview(host)
+            NSLayoutConstraint.activate([
+                host.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
+                host.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
+                host.topAnchor.constraint(equalTo: effect.topAnchor),
+                host.bottomAnchor.constraint(equalTo: effect.bottomAnchor),
+            ])
+            w.contentView = effect
             w.center()
-            w.setFrameAutosaveName("TermIslandMain")
+            w.setFrameAutosaveName("TermIslandMainCard")
             window = w
         }
+        window?.invalidateShadow()
         guard activate else { return }
         NSApp.setActivationPolicy(.regular)
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.async { [weak self] in self?.window?.invalidateShadow() }
     }
+
+    private func toggleZoom() {
+        guard let w = window, let screen = w.screen ?? NSScreen.main else { return }
+        if let restore = zoomRestoreFrame {
+            w.setFrame(restore, display: true, animate: true)
+            zoomRestoreFrame = nil
+        } else {
+            zoomRestoreFrame = w.frame
+            w.setFrame(screen.visibleFrame.insetBy(dx: 8, dy: 8), display: true, animate: true)
+        }
+        w.invalidateShadow()
+    }
+
+    func windowDidResize(_ notification: Notification) { window?.invalidateShadow() }
 
     func windowWillClose(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
     }
+
+    static func roundedMask(radius: CGFloat) -> NSImage {
+        let edge = radius * 2 + 1
+        let img = NSImage(size: NSSize(width: edge, height: edge), flipped: false) { rect in
+            NSColor.black.set()
+            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+            return true
+        }
+        img.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+        img.resizingMode = .stretch
+        return img
+    }
+}
+
+struct WindowActions {
+    var close: () -> Void
+    var minimize: () -> Void
+    var zoom: () -> Void
 }
 
 enum MainSection: String, CaseIterable, Identifiable {
@@ -59,51 +131,236 @@ enum MainSection: String, CaseIterable, Identifiable {
     }
 }
 
+// MARK: - 根视图
+
 struct MainView: View {
     @ObservedObject var model: StatusModel
     @ObservedObject var settings: AppSettings
-    @State var section: MainSection?
+    @State private var section: MainSection
+    let actions: WindowActions
 
-    init(model: StatusModel, settings: AppSettings, initial: MainSection) {
+    init(model: StatusModel, settings: AppSettings, initial: MainSection, actions: WindowActions) {
         self.model = model
         self.settings = settings
+        self.actions = actions
         _section = State(initialValue: initial)
     }
 
     var body: some View {
-        NavigationSplitView {
-            List(MainSection.allCases, selection: $section) { s in
-                Label {
-                    HStack {
-                        Text(s.rawValue)
-                        Spacer()
-                        badge(for: s)
+        HStack(spacing: 0) {
+            sidebar
+                .frame(width: 210)
+            ZStack {
+                Color(nsColor: .windowBackgroundColor)
+                switch section {
+                case .sessions: SessionsView(model: model)
+                case .history: HistoryView(model: model)
+                case .settings: SettingsView(settings: settings)
+                case .diagnostics: DiagnosticsView(model: model)
+                }
+            }
+            .clipShape(UnevenRoundedRectangle(topLeadingRadius: 12, bottomLeadingRadius: 12,
+                                              style: .continuous))
+            .shadow(color: .black.opacity(0.06), radius: 2, x: -1, y: 0)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: MainWindowController.cornerRadius, style: .continuous))
+        .ignoresSafeArea()
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            TrafficLights(actions: actions)
+                .padding(.leading, 18)
+                .padding(.top, 18)
+
+            HStack(spacing: 8) {
+                Image(systemName: "capsule.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.primary)
+                Text("TermIsland").font(.system(size: 15, weight: .semibold))
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 22)
+            .padding(.bottom, 14)
+
+            VStack(spacing: 2) {
+                ForEach(MainSection.allCases) { s in
+                    SidebarItem(section: s, selected: section == s, badge: badge(for: s)) {
+                        section = s
                     }
-                } icon: { Image(systemName: s.icon) }
-                .tag(s)
+                }
             }
-            .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 240)
-        } detail: {
-            switch section ?? .sessions {
-            case .sessions: SessionsView(model: model)
-            case .history: HistoryView(model: model)
-            case .settings: SettingsView(settings: settings)
-            case .diagnostics: DiagnosticsView(model: model)
+            .padding(.horizontal, 10)
+
+            Spacer()
+
+            VStack(alignment: .leading, spacing: 6) {
+                summaryRow(color: .orange, label: "运行中", value: model.runningCount)
+                summaryRow(color: .green, label: "完成未看", value: model.doneCount)
+                summaryRow(color: .secondary, label: "agent 终端", value: model.agentCount)
             }
+            .padding(14)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.primary.opacity(0.05)))
+            .padding(12)
         }
     }
 
-    @ViewBuilder private func badge(for s: MainSection) -> some View {
-        switch s {
-        case .sessions where model.runningCount > 0:
-            Text("\(model.runningCount)").font(.caption.monospacedDigit()).foregroundStyle(.orange)
-        case .history where !model.history.isEmpty:
-            Text("\(model.history.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-        case .diagnostics where model.lastError != nil:
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
-        default:
-            EmptyView()
+    private func summaryRow(color: Color, label: String, value: Int) -> some View {
+        HStack(spacing: 8) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(label).font(.system(size: 12)).foregroundStyle(.secondary)
+            Spacer()
+            Text("\(value)").font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit()
         }
+    }
+
+    private func badge(for s: MainSection) -> SidebarBadge? {
+        switch s {
+        case .sessions where model.runningCount > 0: return .count(model.runningCount, .orange)
+        case .history where !model.history.isEmpty: return .count(model.history.count, .secondary)
+        case .diagnostics where model.lastError != nil: return .warning
+        default: return nil
+        }
+    }
+}
+
+enum SidebarBadge {
+    case count(Int, Color)
+    case warning
+}
+
+struct SidebarItem: View {
+    let section: MainSection
+    let selected: Bool
+    let badge: SidebarBadge?
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: section.icon)
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(width: 18)
+                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                Text(section.rawValue).font(.system(size: 13, weight: selected ? .semibold : .regular))
+                Spacer()
+                switch badge {
+                case .count(let n, let c):
+                    Text("\(n)").font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .monospacedDigit().foregroundStyle(c)
+                        .padding(.horizontal, 6).padding(.vertical, 1)
+                        .background(Capsule().fill(c.opacity(0.12)))
+                case .warning:
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                case nil:
+                    EmptyView()
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 34)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(selected ? Color.primary.opacity(0.09) : (hover ? Color.primary.opacity(0.05) : .clear)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+    }
+}
+
+/// 自绘的关闭 / 最小化 / 缩放按钮，悬停时显示符号。
+struct TrafficLights: View {
+    let actions: WindowActions
+    @State private var hover = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            light(Color(red: 1.0, green: 0.37, blue: 0.34), "xmark", actions.close)
+            light(Color(red: 1.0, green: 0.74, blue: 0.18), "minus", actions.minimize)
+            light(Color(red: 0.16, green: 0.78, blue: 0.25), "plus", actions.zoom)
+        }
+        .onHover { hover = $0 }
+    }
+
+    private func light(_ color: Color, _ symbol: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Circle().fill(color)
+                .frame(width: 12, height: 12)
+                .overlay(Circle().strokeBorder(Color.black.opacity(0.12), lineWidth: 0.5))
+                .overlay(
+                    Image(systemName: symbol)
+                        .font(.system(size: 7, weight: .heavy))
+                        .foregroundStyle(Color.black.opacity(0.55))
+                        .opacity(hover ? 1 : 0))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// 每页顶部的标题栏：标题、副标题、右侧操作区。
+struct PageHeader<Trailing: View>: View {
+    let title: String
+    var subtitle: String? = nil
+    @ViewBuilder var trailing: () -> Trailing
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.system(size: 20, weight: .bold))
+                if let subtitle {
+                    Text(subtitle).font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 12)
+            trailing()
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 22)
+        .padding(.bottom, 14)
+    }
+}
+
+extension PageHeader where Trailing == EmptyView {
+    init(title: String, subtitle: String? = nil) {
+        self.init(title: title, subtitle: subtitle, trailing: { EmptyView() })
+    }
+}
+
+struct SearchField: View {
+    @Binding var text: String
+    var prompt: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField(prompt, text: $text).textFieldStyle(.plain)
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .font(.system(size: 13))
+        .padding(.horizontal, 10)
+        .frame(width: 240, height: 30)
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.06)))
+    }
+}
+
+/// 内容卡片：圆角 + 轻阴影，用来承载表格。
+struct Card<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        content()
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color(nsColor: .controlBackgroundColor))
+                    .shadow(color: .black.opacity(0.08), radius: 8, x: 0, y: 2))
+            .padding(.horizontal, 20)
+            .padding(.bottom, 20)
     }
 }
 
@@ -130,7 +387,7 @@ struct SessionsView: View {
     @State private var selection = Set<TermItem.ID>()
 
     private var rows: [TermItem] {
-        let base = filter == .shell ? model.items : (filter == .all ? model.visibleItems : model.items)
+        let base = filter == .all ? model.visibleItems : model.items
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         return base
             .filter { filter.match($0.state) }
@@ -139,70 +396,73 @@ struct SessionsView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
+            PageHeader(title: "会话总览", subtitle: "双击一行打开对应终端") {
+                SearchField(text: $query, prompt: "搜索目录、标题、agent、tty")
+            }
+
             HStack(spacing: 12) {
                 Picker("", selection: $filter) {
                     ForEach(StateFilter.allCases) { f in Text(f.rawValue).tag(f) }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(maxWidth: 420)
+                .frame(maxWidth: 400)
                 Spacer()
-                Text("运行中 \(model.runningCount) · 完成未看 \(model.doneCount) · agent \(model.agentCount)")
-                    .font(.callout).foregroundStyle(.secondary).monospacedDigit()
                 Button("全部标为已看") { model.markAllSeen() }
                     .disabled(model.doneCount == 0)
             }
-            .padding(12)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 14)
 
-            TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                Table(rows, selection: $selection) {
-                    TableColumn("状态") { item in
-                        HStack(spacing: 6) {
-                            StateIcon(state: item.state).frame(width: 13, height: 13)
-                            Text(item.state.label).foregroundStyle(item.state.color)
+            Card {
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                    Table(rows, selection: $selection) {
+                        TableColumn("状态") { item in
+                            HStack(spacing: 6) {
+                                StateIcon(state: item.state).frame(width: 13, height: 13)
+                                Text(item.state.label).foregroundStyle(item.state.color)
+                            }
+                        }
+                        .width(min: 90, ideal: 100, max: 120)
+                        TableColumn("目录") { item in Text(item.project).fontWeight(.medium) }
+                            .width(min: 90, ideal: 120)
+                        TableColumn("Agent") { item in Text(item.agent == .none ? "—" : item.agent.rawValue) }
+                            .width(min: 60, ideal: 80, max: 100)
+                        TableColumn("会话标题") { item in
+                            Text(item.title.isEmpty || item.title == item.project ? "—" : item.title)
+                                .foregroundStyle(.secondary)
+                        }
+                        .width(min: 140, ideal: 240)
+                        TableColumn("TTY") { item in
+                            Text(item.id.replacingOccurrences(of: "/dev/", with: ""))
+                                .font(.system(.body, design: .monospaced)).foregroundStyle(.secondary)
+                        }
+                        .width(min: 70, ideal: 80, max: 100)
+                        TableColumn("持续") { item in
+                            Text(formatDuration(ctx.date.timeIntervalSince(item.since))).monospacedDigit()
+                        }
+                        .width(min: 60, ideal: 80, max: 100)
+                    }
+                    .scrollContentBackground(.hidden)
+                    .contextMenu(forSelectionType: TermItem.ID.self) { ids in
+                        if let id = ids.first, let item = model.items.first(where: { $0.id == id }) {
+                            Button("打开终端") { model.open(item) }
+                        }
+                    } primaryAction: { ids in
+                        if let id = ids.first, let item = model.items.first(where: { $0.id == id }) {
+                            model.open(item)
                         }
                     }
-                    .width(min: 90, ideal: 100, max: 120)
-                    TableColumn("目录") { item in Text(item.project).fontWeight(.medium) }
-                        .width(min: 90, ideal: 120)
-                    TableColumn("Agent") { item in Text(item.agent == .none ? "—" : item.agent.rawValue) }
-                        .width(min: 60, ideal: 80, max: 100)
-                    TableColumn("会话标题") { item in
-                        Text(item.title.isEmpty || item.title == item.project ? "—" : item.title)
+                }
+                .overlay {
+                    if rows.isEmpty {
+                        Text(query.isEmpty ? "没有符合条件的终端" : "没有匹配「\(query)」的终端")
                             .foregroundStyle(.secondary)
                     }
-                    .width(min: 140, ideal: 240)
-                    TableColumn("TTY") { item in
-                        Text(item.id.replacingOccurrences(of: "/dev/", with: ""))
-                            .font(.system(.body, design: .monospaced)).foregroundStyle(.secondary)
-                    }
-                    .width(min: 70, ideal: 80, max: 100)
-                    TableColumn("持续") { item in
-                        Text(formatDuration(ctx.date.timeIntervalSince(item.since))).monospacedDigit()
-                    }
-                    .width(min: 60, ideal: 80, max: 100)
-                }
-                .contextMenu(forSelectionType: TermItem.ID.self) { ids in
-                    if let id = ids.first, let item = model.items.first(where: { $0.id == id }) {
-                        Button("打开终端") { model.open(item) }
-                    }
-                } primaryAction: { ids in
-                    if let id = ids.first, let item = model.items.first(where: { $0.id == id }) {
-                        model.open(item)
-                    }
-                }
-            }
-            .overlay {
-                if rows.isEmpty {
-                    Text(query.isEmpty ? "没有符合条件的终端" : "没有匹配「\(query)」的终端")
-                        .foregroundStyle(.secondary)
                 }
             }
         }
-        .searchable(text: $query, prompt: "搜索目录、标题、agent、tty")
-        .navigationTitle("会话总览")
-        .navigationSubtitle("双击打开对应终端")
     }
 }
 
@@ -213,43 +473,49 @@ struct HistoryView: View {
     @State private var selection = Set<CompletionRecord.ID>()
 
     var body: some View {
-        Table(model.history, selection: $selection) {
-            TableColumn("完成时间") { r in
-                Text(r.finishedAt.formatted(date: .omitted, time: .standard)).monospacedDigit()
+        VStack(alignment: .leading, spacing: 0) {
+            PageHeader(title: "完成记录",
+                       subtitle: "仅本次运行期间 · 最多 \(StatusModel.historyLimit) 条 · 双击打开终端") {
+                Button("清空记录") { model.clearHistory() }.disabled(model.history.isEmpty)
             }
-            .width(min: 80, ideal: 90, max: 110)
-            TableColumn("目录") { r in Text(r.project).fontWeight(.medium) }
-                .width(min: 90, ideal: 130)
-            TableColumn("Agent") { r in Text(r.agent.rawValue) }
-                .width(min: 60, ideal: 80, max: 100)
-            TableColumn("会话标题") { r in
-                Text(r.title.isEmpty || r.title == r.project ? "—" : r.title).foregroundStyle(.secondary)
-            }
-            .width(min: 140, ideal: 240)
-            TableColumn("运行时长") { r in Text(formatDuration(r.duration)).monospacedDigit() }
-                .width(min: 70, ideal: 90, max: 110)
-        }
-        .contextMenu(forSelectionType: CompletionRecord.ID.self) { ids in
-            if let id = ids.first, let r = model.history.first(where: { $0.id == id }) {
-                Button("打开终端") { model.open(r) }
-            }
-        } primaryAction: { ids in
-            if let id = ids.first, let r = model.history.first(where: { $0.id == id }) { model.open(r) }
-        }
-        .overlay {
-            if model.history.isEmpty {
-                VStack(spacing: 6) {
-                    Text("还没有完成记录").foregroundStyle(.secondary)
-                    Text("agent 从运行变为空闲时会记在这里；仅保存在内存，退出应用即清空。")
-                        .font(.caption).foregroundStyle(.tertiary)
+            Card {
+                Table(model.history, selection: $selection) {
+                    TableColumn("完成时间") { r in
+                        Text(r.finishedAt.formatted(date: .omitted, time: .standard)).monospacedDigit()
+                    }
+                    .width(min: 80, ideal: 90, max: 110)
+                    TableColumn("目录") { r in Text(r.project).fontWeight(.medium) }
+                        .width(min: 90, ideal: 130)
+                    TableColumn("Agent") { r in Text(r.agent.rawValue) }
+                        .width(min: 60, ideal: 80, max: 100)
+                    TableColumn("会话标题") { r in
+                        Text(r.title.isEmpty || r.title == r.project ? "—" : r.title).foregroundStyle(.secondary)
+                    }
+                    .width(min: 140, ideal: 240)
+                    TableColumn("运行时长") { r in Text(formatDuration(r.duration)).monospacedDigit() }
+                        .width(min: 70, ideal: 90, max: 110)
+                }
+                .scrollContentBackground(.hidden)
+                .contextMenu(forSelectionType: CompletionRecord.ID.self) { ids in
+                    if let id = ids.first, let r = model.history.first(where: { $0.id == id }) {
+                        Button("打开终端") { model.open(r) }
+                    }
+                } primaryAction: { ids in
+                    if let id = ids.first, let r = model.history.first(where: { $0.id == id }) { model.open(r) }
+                }
+                .overlay {
+                    if model.history.isEmpty {
+                        VStack(spacing: 6) {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.system(size: 28)).foregroundStyle(.tertiary)
+                            Text("还没有完成记录").foregroundStyle(.secondary)
+                            Text("agent 从运行变为空闲时会记在这里；仅保存在内存，退出应用即清空。")
+                                .font(.caption).foregroundStyle(.tertiary)
+                        }
+                    }
                 }
             }
         }
-        .toolbar {
-            Button("清空记录") { model.clearHistory() }.disabled(model.history.isEmpty)
-        }
-        .navigationTitle("完成记录")
-        .navigationSubtitle("仅本次运行期间 · 最多 \(StatusModel.historyLimit) 条")
     }
 }
 
@@ -259,42 +525,46 @@ struct SettingsView: View {
     @ObservedObject var settings: AppSettings
 
     var body: some View {
-        Form {
-            Section("状态检测") {
-                Picker("刷新间隔", selection: $settings.pollInterval) {
-                    ForEach(AppSettings.pollOptions, id: \.self) { v in
-                        Text(v == 1.5 ? "1.5 秒（默认）" : "\(v.formatted()) 秒").tag(v)
+        VStack(alignment: .leading, spacing: 0) {
+            PageHeader(title: "设置", subtitle: "修改即时生效，并在重启后保留")
+            Form {
+                Section("状态检测") {
+                    Picker("刷新间隔", selection: $settings.pollInterval) {
+                        ForEach(AppSettings.pollOptions, id: \.self) { v in
+                            Text(v == 1.5 ? "1.5 秒（默认）" : "\(v.formatted()) 秒").tag(v)
+                        }
+                    }
+                    Toggle("显示没有 agent 的普通终端", isOn: $settings.showShells)
+                }
+                Section("完成提醒") {
+                    Toggle("灵动岛弹出完成提示", isOn: $settings.flashOnComplete)
+                    Toggle("播放提示音", isOn: $settings.playSound)
+                    HStack {
+                        Picker("提示音", selection: $settings.soundName) {
+                            ForEach(AppSettings.systemSounds, id: \.self) { Text($0).tag($0) }
+                        }
+                        .disabled(!settings.playSound)
+                        Button("试听") { settings.previewSound() }
                     }
                 }
-                Toggle("显示没有 agent 的普通终端", isOn: $settings.showShells)
-            }
-            Section("完成提醒") {
-                Toggle("灵动岛弹出完成提示", isOn: $settings.flashOnComplete)
-                Toggle("播放提示音", isOn: $settings.playSound)
-                HStack {
-                    Picker("提示音", selection: $settings.soundName) {
-                        ForEach(AppSettings.systemSounds, id: \.self) { Text($0).tag($0) }
+                Section("灵动岛") {
+                    Picker("鼠标移开后收起", selection: $settings.collapseDelay) {
+                        ForEach(AppSettings.collapseOptions, id: \.0) { Text($0.1).tag($0.0) }
                     }
-                    .disabled(!settings.playSound)
-                    Button("试听") { settings.previewSound() }
+                }
+                Section("启动") {
+                    Toggle("登录时自动启动", isOn: Binding(
+                        get: { settings.launchAtLogin },
+                        set: { settings.setLaunchAtLogin($0) }))
+                    if let err = settings.launchAtLoginError {
+                        Text(err).font(.caption).foregroundStyle(.red)
+                    }
                 }
             }
-            Section("灵动岛") {
-                Picker("鼠标移开后收起", selection: $settings.collapseDelay) {
-                    ForEach(AppSettings.collapseOptions, id: \.0) { Text($0.1).tag($0.0) }
-                }
-            }
-            Section("启动") {
-                Toggle("登录时自动启动", isOn: Binding(
-                    get: { settings.launchAtLogin },
-                    set: { settings.setLaunchAtLogin($0) }))
-                if let err = settings.launchAtLoginError {
-                    Text(err).font(.caption).foregroundStyle(.red)
-                }
-            }
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .padding(.horizontal, 4)
         }
-        .formStyle(.grouped)
-        .navigationTitle("设置")
         .onAppear { settings.refreshLaunchAtLogin() }
     }
 }
@@ -306,66 +576,88 @@ struct DiagnosticsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Form {
-                Section("读取「终端」") {
-                    LabeledContent("权限") {
-                        if let err = model.lastError {
-                            Label(isPermission(err) ? "未授权" : "读取失败", systemImage: "xmark.octagon.fill")
-                                .foregroundStyle(.red)
-                        } else if model.lastPollAt != nil {
-                            Label("已授权", systemImage: "checkmark.seal.fill").foregroundStyle(.green)
-                        } else {
-                            Text("尚未读取").foregroundStyle(.secondary)
-                        }
-                    }
-                    LabeledContent("最近读取") {
-                        Text(model.lastPollAt.map { $0.formatted(date: .omitted, time: .standard) } ?? "—")
-                            .monospacedDigit()
-                    }
-                    LabeledContent("读取耗时") {
-                        Text(String(format: "%.0f ms", model.lastPollDuration * 1000)).monospacedDigit()
-                    }
-                    LabeledContent("最近错误") {
-                        Text(model.lastError ?? "无").foregroundStyle(model.lastError == nil ? Color.secondary : Color.red)
-                            .textSelection(.enabled)
-                    }
-                    HStack {
-                        Button("立即刷新") { model.refreshNow() }
-                        if model.lastError.map(isPermission) == true {
-                            Button("打开「自动化」设置") {
-                                NSWorkspace.shared.open(URL(string:
-                                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")!)
-                            }
-                        }
+            PageHeader(title: "诊断", subtitle: "读取「终端」的状态与每个终端的判定依据") {
+                if model.lastError.map(isPermission) == true {
+                    Button("打开「自动化」设置") {
+                        NSWorkspace.shared.open(URL(string:
+                            "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")!)
                     }
                 }
+                Button("立即刷新") { model.refreshNow() }
             }
-            .formStyle(.grouped)
-            .frame(height: 270)
 
-            Text("判定依据").font(.headline).padding(.horizontal, 20).padding(.top, 4)
-            Table(model.items.sorted { $0.state.rank < $1.state.rank }) {
-                TableColumn("目录") { i in Text(i.project) }.width(min: 80, ideal: 110)
-                TableColumn("TTY") { i in
-                    Text(i.id.replacingOccurrences(of: "/dev/", with: ""))
-                        .font(.system(.body, design: .monospaced))
+            HStack(spacing: 12) {
+                StatTile(title: "权限") {
+                    if let err = model.lastError {
+                        Label(isPermission(err) ? "未授权" : "读取失败", systemImage: "xmark.octagon.fill")
+                            .foregroundStyle(.red)
+                    } else if model.lastPollAt != nil {
+                        Label("已授权", systemImage: "checkmark.seal.fill").foregroundStyle(.green)
+                    } else {
+                        Text("尚未读取").foregroundStyle(.secondary)
+                    }
                 }
-                .width(min: 70, ideal: 80, max: 100)
-                TableColumn("状态") { i in Text(i.state.label).foregroundStyle(i.state.color) }
-                    .width(min: 70, ideal: 80, max: 100)
-                TableColumn("依据") { i in Text(i.reason) }.width(min: 160, ideal: 240)
-                TableColumn("进程") { i in
-                    Text(i.processes.joined(separator: " › ")).foregroundStyle(.secondary)
+                StatTile(title: "最近读取") {
+                    Text(model.lastPollAt.map { $0.formatted(date: .omitted, time: .standard) } ?? "—")
                 }
-                .width(min: 160, ideal: 280)
+                StatTile(title: "读取耗时") {
+                    Text(String(format: "%.0f ms", model.lastPollDuration * 1000))
+                }
+                StatTile(title: "最近错误") {
+                    Text(model.lastError ?? "无")
+                        .foregroundStyle(model.lastError == nil ? Color.secondary : Color.red)
+                        .lineLimit(1).truncationMode(.middle)
+                        .help(model.lastError ?? "")
+                }
             }
-            .padding([.horizontal, .bottom], 12)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 16)
+
+            Text("判定依据").font(.system(size: 13, weight: .semibold))
+                .padding(.horizontal, 24).padding(.bottom, 8)
+
+            Card {
+                Table(model.items.sorted { $0.state.rank < $1.state.rank }) {
+                    TableColumn("目录") { i in Text(i.project) }.width(min: 80, ideal: 110)
+                    TableColumn("TTY") { i in
+                        Text(i.id.replacingOccurrences(of: "/dev/", with: ""))
+                            .font(.system(.body, design: .monospaced))
+                    }
+                    .width(min: 70, ideal: 80, max: 100)
+                    TableColumn("状态") { i in Text(i.state.label).foregroundStyle(i.state.color) }
+                        .width(min: 70, ideal: 80, max: 100)
+                    TableColumn("依据") { i in Text(i.reason) }.width(min: 160, ideal: 240)
+                    TableColumn("进程") { i in
+                        Text(i.processes.joined(separator: " › ")).foregroundStyle(.secondary)
+                    }
+                    .width(min: 160, ideal: 260)
+                }
+                .scrollContentBackground(.hidden)
+            }
         }
-        .navigationTitle("诊断")
     }
 
     private func isPermission(_ m: String) -> Bool {
         m.contains("-1743") || m.contains("Not authorized") || m.contains("不允许")
+    }
+}
+
+struct StatTile<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.system(size: 11)).foregroundStyle(.secondary)
+            content()
+                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(nsColor: .controlBackgroundColor))
+                .shadow(color: .black.opacity(0.08), radius: 8, x: 0, y: 2))
     }
 }
 

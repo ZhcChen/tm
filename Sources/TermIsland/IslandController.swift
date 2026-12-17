@@ -36,7 +36,7 @@ final class IslandUI: ObservableObject {
     static let rowHeight: CGFloat = 46
     static let expandedWidth: CGFloat = 500
 
-    static let footerHeight: CGFloat = 34
+    static let footerHeight: CGFloat = 50
     static let expandAnimation = Animation.spring(response: 0.32, dampingFraction: 0.8)
     static let collapseAnimation = Animation.spring(response: 0.2, dampingFraction: 1.0)
 
@@ -142,7 +142,15 @@ final class IslandController {
                        display: true)
     }
 
+    /// 调试：TI_DEBUG_EXPANDED=1 时灵动岛保持展开，便于截图验证。
+    private let debugPinned = ProcessInfo.processInfo.environment["TI_DEBUG_EXPANDED"] == "1"
+
     private func updateHover() {
+        if debugPinned {
+            if !ui.expanded { ui.expanded = true }
+            try? "\(panel.windowNumber)".write(toFile: "/tmp/termisland-debug-panel", atomically: true, encoding: .utf8)
+            return
+        }
         let p = NSEvent.mouseLocation
         let inside = ui.shapeRect(model: model).insetBy(dx: -2, dy: -2).contains(p)
         panel.ignoresMouseEvents = !inside

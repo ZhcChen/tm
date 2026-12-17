@@ -96,28 +96,40 @@ struct IslandView: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 8) {
-            Text("运行 \(model.runningCount) · 完成未看 \(model.doneCount) · 共 \(model.agentCount)")
-                .font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
-            Spacer()
-            Button { controller.openMain(.history) } label: {
-                Image(systemName: "clock.arrow.circlepath")
+        HStack(spacing: 10) {
+            HStack(spacing: 10) {
+                FooterStat(color: .orange, value: model.runningCount, label: "运行")
+                FooterStat(color: .green, value: model.doneCount, label: "完成未看")
+                FooterStat(color: .gray, value: model.agentCount, label: "共")
             }
+            Spacer(minLength: 8)
+            Button { controller.openMain(.history) } label: {
+                Image(systemName: "clock.arrow.circlepath").frame(width: 30, height: 30)
+            }
+            .buttonStyle(IslandButtonStyle(shape: .circle))
             .help("完成记录")
             Button { controller.openMain(.settings) } label: {
-                Image(systemName: "gearshape")
+                Image(systemName: "gearshape").frame(width: 30, height: 30)
             }
+            .buttonStyle(IslandButtonStyle(shape: .circle))
             .help("设置")
             Button { controller.openMain() } label: {
-                HStack(spacing: 3) {
+                HStack(spacing: 5) {
                     Text("主界面")
                     Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold))
                 }
+                .padding(.horizontal, 14)
+                .frame(height: 30)
             }
+            .buttonStyle(IslandButtonStyle(shape: .capsule))
         }
-        .buttonStyle(IslandButtonStyle())
-        .padding(.horizontal, 16)
-        .overlay(alignment: .top) { Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1).padding(.horizontal, 12) }
+        .padding(.horizontal, 18)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+        .frame(maxHeight: .infinity)
+        .overlay(alignment: .top) {
+            Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1).padding(.horizontal, 14)
+        }
     }
 
     @ViewBuilder private var menu: some View {
@@ -272,13 +284,42 @@ func formatDuration(_ t: TimeInterval) -> String {
     return "\(s / 3600)h\(String(format: "%02d", (s % 3600) / 60))m"
 }
 
+struct FooterStat: View {
+    let color: Color
+    let value: Int
+    let label: String
+    var body: some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text(label).foregroundStyle(.secondary)
+            Text("\(value)").foregroundStyle(.white.opacity(0.9)).monospacedDigit()
+        }
+        .font(.system(size: 11, weight: .medium))
+    }
+}
+
 struct IslandButtonStyle: ButtonStyle {
+    enum Shape { case circle, capsule }
+    var shape: Shape = .capsule
+
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(.white.opacity(configuration.isPressed ? 0.6 : 0.85))
-            .padding(.horizontal, 8).padding(.vertical, 4)
-            .background(Capsule().fill(Color.white.opacity(configuration.isPressed ? 0.18 : 0.10)))
-            .contentShape(Capsule())
+        HoverLabel(configuration: configuration, shape: shape)
+    }
+
+    private struct HoverLabel: View {
+        let configuration: ButtonStyleConfiguration
+        let shape: Shape
+        @State private var hover = false
+        var body: some View {
+            let fill = Color.white.opacity(configuration.isPressed ? 0.22 : (hover ? 0.16 : 0.09))
+            configuration.label
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.white.opacity(configuration.isPressed ? 0.6 : 0.9))
+                .background {
+                    if shape == .circle { Circle().fill(fill) } else { Capsule().fill(fill) }
+                }
+                .contentShape(Rectangle())
+                .onHover { hover = $0 }
+        }
     }
 }

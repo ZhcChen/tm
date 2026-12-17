@@ -154,7 +154,10 @@ final class StatusModel: ObservableObject {
         var next: [TermItem] = []
         var completed: [TermItem] = []
 
+        var seen = Set<String>()
         for s in snaps {
+            // Terminal 偶尔会把同一标签页报两次，按 tty 去重
+            guard seen.insert(s.tty).inserted else { continue }
             let agent = Self.detectAgent(s.procs)
             let verdict = agent == .none ? (false, "无 agent 进程") : Self.judge(agent: agent, title: s.title, tail: s.tail)
             let isFront = terminalFront && s.widx == 1 && s.selected && !s.mini
