@@ -56,6 +56,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+if CommandLine.arguments.contains("--selftest") {
+    exit(MainActor.assumeIsolated { SelfTest.run() } ? 0 : 1)
+}
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

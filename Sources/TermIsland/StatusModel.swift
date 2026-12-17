@@ -9,7 +9,8 @@ enum AgentKind: String, CaseIterable {
 }
 
 enum AgentState: Equatable, CaseIterable {
-    case running        // 正在执行
+    case running        // 正在执行（前台回合进行中）
+    case background     // 前台回合已结束，但仍有后台子代理 / 后台 shell 在跑
     case doneUnseen     // 刚完成，还没去看
     case idle           // 空闲 / 等待输入
     case shell          // 没有 agent 的普通终端
@@ -24,6 +25,7 @@ struct TermItem: Identifiable, Equatable {
     var agent: AgentKind
     var state: AgentState
     var since: Date         // 进入当前状态的时间
+    var runStart: Date?     // 本轮（运行 + 后台）开始时间，用于完成记录
     var isFront: Bool       // 是否是 Terminal 最前窗口的当前标签页
     var reason: String      // 判定依据（诊断用）
     var processes: [String]
@@ -71,6 +73,7 @@ final class StatusModel: ObservableObject {
         }
     }
     var runningCount: Int { items.filter { $0.state == .running }.count }
+    var backgroundCount: Int { items.filter { $0.state == .background }.count }
     var doneCount: Int { items.filter { $0.state == .doneUnseen }.count }
     var agentCount: Int { items.filter { $0.agent != .none }.count }
 
@@ -159,7 +162,7 @@ final class StatusModel: ObservableObject {
             // Terminal 偶尔会把同一标签页报两次，按 tty 去重
             guard seen.insert(s.tty).inserted else { continue }
             let agent = Self.detectAgent(s.procs)
-            let verdict = agent == .none ? (false, "无 agent 进程") : Self.judge(agent: agent, title: s.title, tail: s.tail)
+            let verdict = agent == .none ? (Activity.idle, "无 agent 进程") : Self.judge(agent: agent, title: s.title, tail: s.tail)
             let isFront = terminalFront && s.widx == 1 && s.selected && !s.mini
             let prev = old[s.tty]
 
@@ -167,16 +170,19 @@ final class StatusModel: ObservableObject {
             if agent == .none {
                 state = .shell
                 idleStreak[s.tty] = nil
-            } else if verdict.0 {
+            } else if verdict.0 == .running {
                 state = .running
+                idleStreak[s.tty] = 0
+            } else if verdict.0 == .background {
+                state = .background
                 idleStreak[s.tty] = 0
             } else {
                 let streak = (idleStreak[s.tty] ?? 0) + 1
                 idleStreak[s.tty] = streak
                 switch prev?.state {
-                case .running where streak < 2:
-                    state = .running            // 防抖：连续两次空闲才算完成
-                case .running:
+                case .some(let p) where p.isActive && streak < 2:
+                    state = p                   // 防抖：连续两次空闲才算完成
+                case .some(let p) where p.isActive:
                     state = isFront ? .idle : .doneUnseen
                 case .doneUnseen:
                     state = isFront ? .idle : .doneUnseen
@@ -186,19 +192,20 @@ final class StatusModel: ObservableObject {
             }
 
             let since = (prev?.state == state) ? prev!.since : now
+            let runStart: Date? = state.isActive ? (prev?.state.isActive == true ? (prev?.runStart ?? prev!.since) : now) : nil
             let item = TermItem(
                 id: s.tty, windowID: s.wid, tabIndex: s.ti,
                 project: Self.project(from: s.wname),
                 title: Self.cleanTitle(s.title),
-                agent: agent, state: state, since: since, isFront: isFront,
+                agent: agent, state: state, since: since, runStart: runStart, isFront: isFront,
                 reason: verdict.1, processes: s.procs)
 
             // 运行 → 完成（无论是否正在看着该终端，都记入历史）
-            if !firstPoll, let prev, prev.state == .running, state == .doneUnseen || state == .idle {
+            if !firstPoll, let prev, prev.state.isActive, state == .doneUnseen || state == .idle {
                 history.insert(CompletionRecord(
                     tty: item.id, windowID: item.windowID, tabIndex: item.tabIndex,
                     project: item.project, title: item.title, agent: item.agent,
-                    startedAt: prev.since, finishedAt: now), at: 0)
+                    startedAt: prev.runStart ?? prev.since, finishedAt: now), at: 0)
                 if state == .doneUnseen { completed.append(item) }
             }
             next.append(item)
@@ -236,24 +243,53 @@ final class StatusModel: ObservableObject {
 
     private static let spinnerScalars: Set<Unicode.Scalar> = ["◐", "◓", "◑", "◒"]
 
-    static func isRunning(agent: AgentKind, title: String, tail: [String]) -> Bool {
-        judge(agent: agent, title: title, tail: tail).0
+    enum Activity { case running, background, idle }
+
+    /// 判定，返回（活动状态, 依据）：
+    /// - 前台运行：底部出现 "esc to interrupt" / "esc interrupt"（三种 agent 通用）；
+    ///   Claude Code 另有标题转圈字符（◐◓◑◒ 或盲文点阵），空闲时是 ✳。
+    /// - 后台运行：前台空闲，但底部状态栏还挂着后台任务：
+    ///   Claude Code 形如 "· 1 shell · … · ↓ to manage"；Codex 形如 "1 background terminal running"。
+    static func judge(agent: AgentKind, title: String, tail: [String]) -> (Activity, String) {
+        let footer = tail.suffix(8).joined(separator: "\n").lowercased()
+        if footer.contains("esc to interrupt") { return (.running, "底部 8 行含「esc to interrupt」") }
+        if footer.contains("esc interrupt") { return (.running, "底部 8 行含「esc interrupt」") }
+        if agent == .claude, let first = title.unicodeScalars.first,
+           spinnerScalars.contains(first) || (0x2801...0x28FF).contains(first.value) {
+            return (.running, "标题前缀为转圈字符「\(first)」")
+        }
+        if let bg = backgroundSignal(agent: agent, tail: tail) {
+            return (.background, bg)
+        }
+        if agent == .claude, title.unicodeScalars.first == "✳" { return (.idle, "标题前缀为「✳」（空闲）") }
+        return (.idle, "无运行信号")
     }
 
-    /// 运行中判定，返回（是否运行, 依据）：
-    /// - 三种 agent 运行时，底部提示区都会出现 "esc to interrupt" / "esc interrupt"。
-    /// - Claude Code 另外会在标题前放转圈字符（◐◓◑◒ 或盲文点阵），空闲时是 ✳。
-    static func judge(agent: AgentKind, title: String, tail: [String]) -> (Bool, String) {
-        let footer = tail.suffix(8).joined(separator: "\n").lowercased()
-        if footer.contains("esc to interrupt") { return (true, "底部 8 行含「esc to interrupt」") }
-        if footer.contains("esc interrupt") { return (true, "底部 8 行含「esc interrupt」") }
-        if agent == .claude, let first = title.unicodeScalars.first {
-            if spinnerScalars.contains(first) || ((0x2801...0x28FF).contains(first.value)) {
-                return (true, "标题前缀为转圈字符「\(first)」")
+    private static let claudeBgRegex = try! NSRegularExpression(
+        pattern: #"(?:^|·)\s*(\d+)\s+(shells?|agents?|tasks?|background tasks?|monitors?)\b"#)
+
+    static func backgroundSignal(agent: AgentKind, tail: [String]) -> String? {
+        // Claude Code 的状态栏总在屏幕最后一行，只看这一行，避免正文里的 “3 tasks” 之类误判
+        let last = (tail.last ?? "").lowercased()
+        switch agent {
+        case .codex:
+            if let line = tail.suffix(6).first(where: { $0.lowercased().contains("background terminal") }) {
+                return "底部含「\(line.trimmingCharacters(in: .whitespaces).prefix(40))」"
             }
-            if first == "✳" { return (false, "标题前缀为「✳」（空闲）") }
+        case .claude:
+            for line in last.split(separator: "\n") {
+                let str = String(line)
+                let range = NSRange(str.startIndex..., in: str)
+                if let m = claudeBgRegex.firstMatch(in: str, range: range), let r = Range(m.range, in: str) {
+                    let hit = str[r].trimmingCharacters(in: CharacterSet(charactersIn: "· "))
+                    return "状态栏含后台任务「\(hit)」"
+                }
+            }
+            if last.contains("to manage") { return "状态栏含「↓ to manage」" }
+        default:
+            break
         }
-        return (false, "无运行信号")
+        return nil
     }
 
     static func project(from windowName: String) -> String {
@@ -277,17 +313,24 @@ extension AgentState {
         switch self {
         case .doneUnseen: return 0
         case .running: return 1
-        case .idle: return 2
-        case .shell: return 3
+        case .background: return 2
+        case .idle: return 3
+        case .shell: return 4
         }
     }
 
     var label: String {
         switch self {
         case .running: return "运行中"
+        case .background: return "后台运行"
         case .doneUnseen: return "完成未看"
         case .idle: return "空闲"
         case .shell: return "普通终端"
         }
     }
+}
+
+extension AgentState {
+    /// 运行中或后台运行，都算“进行中”
+    var isActive: Bool { self == .running || self == .background }
 }

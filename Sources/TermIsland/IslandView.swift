@@ -44,12 +44,18 @@ struct IslandView: View {
             HStack(spacing: 6) {
                 if model.lastError != nil {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
-                } else if model.runningCount > 0 {
-                    Spinner(color: .orange).frame(width: 13, height: 13)
-                    Text("\(model.runningCount)").foregroundStyle(.orange)
+                } else {
+                    if model.runningCount > 0 {
+                        Spinner(color: .orange).frame(width: 13, height: 13)
+                        Text("\(model.runningCount)").foregroundStyle(.orange)
+                    }
+                    if model.backgroundCount > 0 {
+                        Spinner(color: AgentState.backgroundTint, period: 2.2).frame(width: 11, height: 11)
+                        Text("\(model.backgroundCount)").foregroundStyle(AgentState.backgroundTint)
+                    }
                 }
             }
-            .frame(width: IslandUI.sideWidth - 10, alignment: .leading)
+            .frame(width: IslandUI.side(model) - 10, alignment: .leading)
             .padding(.leading, 14)
 
             Spacer(minLength: ui.metrics.notchWidth - 20)
@@ -63,7 +69,7 @@ struct IslandView: View {
                     Text("\(model.agentCount)").foregroundStyle(.secondary)
                 }
             }
-            .frame(width: IslandUI.sideWidth - 10, alignment: .trailing)
+            .frame(width: IslandUI.side(model) - 10, alignment: .trailing)
             .padding(.trailing, 14)
         }
         .font(.system(size: 12, weight: .semibold, design: .rounded))
@@ -99,6 +105,9 @@ struct IslandView: View {
         HStack(spacing: 10) {
             HStack(spacing: 10) {
                 FooterStat(color: .orange, value: model.runningCount, label: "运行")
+                if model.backgroundCount > 0 {
+                    FooterStat(color: AgentState.backgroundTint, value: model.backgroundCount, label: "后台")
+                }
                 FooterStat(color: .green, value: model.doneCount, label: "完成未看")
                 FooterStat(color: .gray, value: model.agentCount, label: "共")
             }
@@ -194,6 +203,7 @@ struct ItemRow: View {
         let d = formatDuration(now.timeIntervalSince(item.since))
         switch item.state {
         case .running: return "运行中 \(d)"
+        case .background: return "后台运行 \(d)"
         case .doneUnseen: return "完成 \(d)前"
         case .idle: return "空闲"
         case .shell: return ""
@@ -203,6 +213,7 @@ struct ItemRow: View {
     private var statusColor: Color {
         switch item.state {
         case .running: return .orange
+        case .background: return AgentState.backgroundTint
         case .doneUnseen: return .green
         default: return .secondary
         }
@@ -254,6 +265,8 @@ struct StateIcon: View {
         switch state {
         case .running:
             Spinner(color: .orange)
+        case .background:
+            Spinner(color: AgentState.backgroundTint, period: 2.2, dashed: true)
         case .doneUnseen:
             Image(systemName: "checkmark.circle.fill").resizable().foregroundStyle(.green)
         case .idle:
@@ -266,13 +279,15 @@ struct StateIcon: View {
 
 struct Spinner: View {
     let color: Color
+    var period: Double = 0.9
+    var dashed: Bool = false
     @State private var spin = false
     var body: some View {
         Circle()
             .trim(from: 0.15, to: 0.85)
-            .stroke(color, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+            .stroke(color, style: StrokeStyle(lineWidth: 2.2, lineCap: .round, dash: dashed ? [2.5, 3.5] : []))
             .rotationEffect(.degrees(spin ? 360 : 0))
-            .animation(.linear(duration: 0.9).repeatForever(autoreverses: false), value: spin)
+            .animation(.linear(duration: period).repeatForever(autoreverses: false), value: spin)
             .onAppear { spin = true }
     }
 }
@@ -322,4 +337,8 @@ struct IslandButtonStyle: ButtonStyle {
                 .onHover { hover = $0 }
         }
     }
+}
+
+extension AgentState {
+    static let backgroundTint = Color(red: 0.35, green: 0.72, blue: 1.0)
 }

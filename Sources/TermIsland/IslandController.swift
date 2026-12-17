@@ -33,6 +33,11 @@ final class IslandUI: ObservableObject {
 
     static let canvas = NSSize(width: 560, height: 520)   // 窗口固定画布
     static let sideWidth: CGFloat = 62
+
+    /// 同时有前台运行和后台运行时，左侧要放两组计数，加宽一些。
+    static func side(_ model: StatusModel) -> CGFloat {
+        model.runningCount > 0 && model.backgroundCount > 0 ? 92 : sideWidth
+    }
     static let rowHeight: CGFloat = 46
     static let expandedWidth: CGFloat = 500
 
@@ -50,7 +55,7 @@ final class IslandUI: ObservableObject {
         if model.flash != nil {
             return CGSize(width: 440, height: m.notchHeight + 52)
         }
-        let side = (model.agentCount > 0 || model.lastError != nil) ? Self.sideWidth : 0
+        let side = (model.agentCount > 0 || model.lastError != nil) ? Self.side(model) : 0
         return CGSize(width: m.notchWidth + side * 2, height: m.notchHeight)
     }
 

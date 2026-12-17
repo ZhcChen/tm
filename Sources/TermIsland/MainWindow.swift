@@ -196,6 +196,7 @@ struct MainView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 summaryRow(color: .orange, label: "运行中", value: model.runningCount)
+                summaryRow(color: AgentState.backgroundTint, label: "后台运行", value: model.backgroundCount)
                 summaryRow(color: .green, label: "完成未看", value: model.doneCount)
                 summaryRow(color: .secondary, label: "agent 终端", value: model.agentCount)
             }
@@ -367,12 +368,13 @@ struct Card<Content: View>: View {
 // MARK: - 会话总览
 
 enum StateFilter: String, CaseIterable, Identifiable {
-    case all = "全部", running = "运行中", done = "完成未看", idle = "空闲", shell = "普通终端"
+    case all = "全部", running = "运行中", background = "后台运行", done = "完成未看", idle = "空闲", shell = "普通终端"
     var id: String { rawValue }
     func match(_ s: AgentState) -> Bool {
         switch self {
         case .all: return true
         case .running: return s == .running
+        case .background: return s == .background
         case .done: return s == .doneUnseen
         case .idle: return s == .idle
         case .shell: return s == .shell
@@ -407,7 +409,7 @@ struct SessionsView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(maxWidth: 400)
+                .frame(maxWidth: 480)
                 Spacer()
                 Button("全部标为已看") { model.markAllSeen() }
                     .disabled(model.doneCount == 0)
@@ -665,6 +667,7 @@ extension AgentState {
     var color: Color {
         switch self {
         case .running: return .orange
+        case .background: return AgentState.backgroundTint
         case .doneUnseen: return .green
         default: return .secondary
         }
