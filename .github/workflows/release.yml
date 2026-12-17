@@ -20,7 +20,7 @@ jobs:
           swift build
           .build/debug/TermIsland --selftest
 
-      - name: 打包
+      - name: 打包（dmg + zip）
         id: pack
         env:
           BUILD_NUMBER: ${{ github.run_number }}
@@ -29,18 +29,22 @@ jobs:
           VERSION="$VERSION" UNIVERSAL=1 ./scripts/build-app.sh
           lipo -archs build/TermIsland.app/Contents/MacOS/TermIsland
           codesign --verify --verbose build/TermIsland.app
-          ZIP="TermIsland-${VERSION}-universal.zip"
-          ditto -c -k --keepParent build/TermIsland.app "build/$ZIP"
+          BASE="TermIsland-${VERSION}-universal"
+          ./scripts/make-dmg.sh "build/$BASE.dmg"
+          ditto -c -k --keepParent build/TermIsland.app "build/$BASE.zip"
           # 校验文件只写文件名，下载后可直接 shasum -c
-          (cd build && shasum -a 256 "$ZIP" | tee "$ZIP.sha256")
-          echo "zip=build/$ZIP" >> "$GITHUB_OUTPUT"
+          (cd build && shasum -a 256 "$BASE.dmg" "$BASE.zip" | tee SHA256SUMS.txt)
+          echo "base=build/$BASE" >> "$GITHUB_OUTPUT"
 
       - name: 创建 GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          BASE="${{ steps.pack.outputs.base }}"
           gh release create "$GITHUB_REF_NAME" \
-            "${{ steps.pack.outputs.zip }}" "${{ steps.pack.outputs.zip }}.sha256" \
+            "$BASE.dmg" "$BASE.zip" build/SHA256SUMS.txt \
             --title "TermIsland $GITHUB_REF_NAME" \
             --generate-notes \
-            --notes "未经 Apple 公证（ad-hoc 签名）。首次打开：右键应用 → 打开；或执行 \`xattr -dr com.apple.quarantine TermIsland.app\`。启动后需在「系统设置 → 隐私与安全性 → 自动化」允许控制「终端」。"
+            --notes "**下载 \`.dmg\`**，双击后把 TermIsland 拖进「应用程序」即可（通用二进制，Intel / Apple 芯片均可）。\`.zip\` 为同一应用的压缩包。
+
+          未经 Apple 公证（ad-hoc 签名）。首次打开：右键应用 → 打开；或执行 \`xattr -dr com.apple.quarantine /Applications/TermIsland.app\`。启动后需在「系统设置 → 隐私与安全性 → 自动化」允许控制「终端」。"
