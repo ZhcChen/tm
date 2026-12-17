@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: 编译、自测、打包
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 工具链版本
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+
+      - name: 编译（debug）
+        run: swift build
+
+      - name: 判定规则与状态机自测
+        run: .build/debug/TermIsland --selftest
+
+      - name: 打包 TermIsland.app
+        env:
+          VERSION: 0.0.0-ci.${{ github.run_number }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          ./scripts/build-app.sh
+          plutil -lint build/TermIsland.app/Contents/Info.plist
+          codesign --verify --verbose build/TermIsland.app
+          ditto -c -k --keepParent build/TermIsland.app build/TermIsland.zip
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: TermIsland-${{ github.sha }}
+          path: build/TermIsland.zip
+          retention-days: 14

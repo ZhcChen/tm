@@ -1,0 +1,44 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: 打包并发布
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 自测
+        run: |
+          swift build
+          .build/debug/TermIsland --selftest
+
+      - name: 打包
+        id: pack
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          VERSION="$VERSION" ./scripts/build-app.sh
+          codesign --verify --verbose build/TermIsland.app
+          ZIP="TermIsland-${VERSION}-$(uname -m).zip"
+          ditto -c -k --keepParent build/TermIsland.app "build/$ZIP"
+          shasum -a 256 "build/$ZIP" | tee "build/$ZIP.sha256"
+          echo "zip=build/$ZIP" >> "$GITHUB_OUTPUT"
+
+      - name: 创建 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            "${{ steps.pack.outputs.zip }}" "${{ steps.pack.outputs.zip }}.sha256" \
+            --title "TermIsland $GITHUB_REF_NAME" \
+            --generate-notes \
+            --notes "未经 Apple 公证（ad-hoc 签名）。首次打开：右键应用 → 打开；或执行 \`xattr -dr com.apple.quarantine TermIsland.app\`。启动后需在「系统设置 → 隐私与安全性 → 自动化」允许控制「终端」。"
