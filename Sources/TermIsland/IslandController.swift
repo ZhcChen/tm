@@ -241,6 +241,14 @@ final class IslandController {
         withAnimation(IslandUI.collapseAnimation) { ui.expanded = false }
     }
 
+    /// 用默认编辑器（或 Finder）打开会话目录，并收起灵动岛。
+    func openDirectory(_ item: TermItem, inFinder: Bool = false) {
+        if inFinder { EditorLauncher.revealInFinder(item) } else { EditorLauncher.open(item) }
+        collapseWork?.cancel()
+        collapseWork = nil
+        withAnimation(IslandUI.collapseAnimation) { ui.expanded = false }
+    }
+
     func openMain(_ section: MainSection = .sessions) {
         collapseWork?.cancel()
         collapseWork = nil

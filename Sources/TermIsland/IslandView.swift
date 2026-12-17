@@ -99,14 +99,14 @@ struct IslandView: View {
                                              count: IslandUI.gridColumns),
                               spacing: IslandUI.gridGap) {
                         ForEach(model.visibleItems) { item in
-                            GridTile(item: item) { controller.open(item) }
+                            GridTile(item: item, controller: controller)
                                 .frame(height: IslandUI.tileHeight)
                         }
                     }
                     .padding(.top, 4)
                 } else {
                     ForEach(model.visibleItems) { item in
-                        ItemRow(item: item) { controller.open(item) }
+                        ItemRow(item: item, controller: controller)
                             .frame(height: IslandUI.rowHeight)
                     }
                 }
@@ -185,11 +185,11 @@ struct IslandView: View {
 
 struct ItemRow: View {
     let item: TermItem
-    let action: () -> Void
+    let controller: IslandController
     @State private var hover = false
 
     var body: some View {
-        Button(action: action) {
+        Button { controller.open(item) } label: {
             HStack(spacing: 10) {
                 StateIcon(state: item.state).frame(width: 18, height: 18)
                 VStack(alignment: .leading, spacing: 2) {
@@ -215,6 +215,7 @@ struct ItemRow: View {
                 Spacer(minLength: 8)
                 TimelineView(.periodic(from: .now, by: 1)) { ctx in
                     HStack(spacing: 5) {
+                        // 悬停时让位给「打开目录」按钮
                         if item.state == .background && item.unseen {
                             Circle().fill(AgentState.backgroundTint).frame(width: 6, height: 6)
                         }
@@ -230,6 +231,7 @@ struct ItemRow: View {
                             }
                         }
                     }
+                    .opacity(hover ? 0 : 1)
                 }
             }
             .padding(.horizontal, 8)
@@ -238,7 +240,14 @@ struct ItemRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .overlay(alignment: .trailing) {
+            if hover && item.agent != .none {
+                OpenDirButton(item: item, controller: controller)
+                    .padding(.trailing, 8)
+            }
+        }
         .onHover { hover = $0; IslandCursor.hoverClickable($0) }
+        .contextMenu { ItemMenu(item: item, controller: controller) }
     }
 
     private func statusText(now: Date) -> String {
@@ -265,11 +274,11 @@ struct ItemRow: View {
 /// 网格视图的小卡片：状态、目录、agent、时长；会话标题放在悬停提示里。
 struct GridTile: View {
     let item: TermItem
-    let action: () -> Void
+    let controller: IslandController
     @State private var hover = false
 
     var body: some View {
-        Button(action: action) {
+        Button { controller.open(item) } label: {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     StateIcon(state: item.state).frame(width: 13, height: 13)
@@ -278,7 +287,7 @@ struct GridTile: View {
                         .foregroundStyle(.white)
                         .lineLimit(1)
                     Spacer(minLength: 0)
-                    if item.needsAttention {
+                    if item.needsAttention && !hover {
                         Circle().fill(item.state == .doneUnseen ? Color.green : AgentState.backgroundTint)
                             .frame(width: 6, height: 6)
                     }
@@ -310,7 +319,14 @@ struct GridTile: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .overlay(alignment: .topTrailing) {
+            if hover && item.agent != .none {
+                OpenDirButton(item: item, controller: controller, compact: true)
+                    .padding(.top, 6).padding(.trailing, 6)
+            }
+        }
         .onHover { hover = $0; IslandCursor.hoverClickable($0) }
+        .contextMenu { ItemMenu(item: item, controller: controller) }
         .help(item.title.isEmpty ? item.project : item.title)
     }
 
@@ -323,6 +339,38 @@ struct GridTile: View {
         case .idle: return "空闲"
         case .shell: return "终端"
         }
+    }
+}
+
+/// 悬停时出现的「用编辑器打开目录」按钮。
+struct OpenDirButton: View {
+    let item: TermItem
+    let controller: IslandController
+    var compact = false
+    @ObservedObject private var settings = AppSettings.shared
+
+    var body: some View {
+        Button { controller.openDirectory(item) } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "folder")
+                if !compact { Text(EditorLauncher.currentName).lineLimit(1) }
+            }
+            .padding(.horizontal, compact ? 0 : 10)
+            .frame(width: compact ? 24 : nil, height: compact ? 24 : 26)
+        }
+        .buttonStyle(IslandButtonStyle(shape: compact ? .circle : .capsule))
+        .help("用 \(EditorLauncher.currentName) 打开目录")
+    }
+}
+
+/// 行 / 卡片的右键菜单。
+struct ItemMenu: View {
+    let item: TermItem
+    let controller: IslandController
+    var body: some View {
+        Button("打开终端") { controller.open(item) }
+        Button("用 \(EditorLauncher.currentName) 打开目录") { controller.openDirectory(item) }
+        Button("在 Finder 中显示") { controller.openDirectory(item, inFinder: true) }
     }
 }
 

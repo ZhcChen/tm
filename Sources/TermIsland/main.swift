@@ -56,6 +56,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+// 调试：--cwd ttys005 ttys006 …，打印各 tty 解析出的会话目录
+if let i = CommandLine.arguments.firstIndex(of: "--cwd") {
+    for t in CommandLine.arguments[(i + 1)...] {
+        print("\(t) → \(EditorLauncher.workingDirectory(tty: t)?.path ?? "（取不到）")")
+    }
+    exit(0)
+}
+
 if CommandLine.arguments.contains("--selftest") {
     exit(MainActor.assumeIsolated { SelfTest.run() } ? 0 : 1)
 }

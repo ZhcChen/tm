@@ -26,6 +26,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     /// 调试用：在其他窗口后方打开指定页面，不抢前台（供截图验证）。
     func showInBackground(section: MainSection) {
         show(section: section, activate: false)
+        if ProcessInfo.processInfo.environment["TI_DEBUG_TALL"] == "1", let w = window {
+            w.setFrame(NSRect(x: w.frame.minX, y: 60, width: w.frame.width, height: 1040), display: true)
+        }
         window?.orderBack(nil)
     }
 
@@ -453,6 +456,8 @@ struct SessionsView: View {
                     .contextMenu(forSelectionType: TermItem.ID.self) { ids in
                         if let id = ids.first, let item = model.items.first(where: { $0.id == id }) {
                             Button("打开终端") { model.open(item) }
+                            Button("用 \(EditorLauncher.currentName) 打开目录") { EditorLauncher.open(item) }
+                            Button("在 Finder 中显示") { EditorLauncher.revealInFinder(item) }
                         }
                     } primaryAction: { ids in
                         if let id = ids.first, let item = model.items.first(where: { $0.id == id }) {
@@ -572,7 +577,21 @@ struct SettingsView: View {
                         ForEach(AppSettings.islandHeightOptions, id: \.0) { Text($0.1).tag($0.0) }
                     }
                 }
-                Section("启动") {
+                Section("打开目录") {
+                Picker("默认编辑器", selection: $settings.editorBundleID) {
+                    ForEach(EditorLauncher.available(including: settings.editorBundleID)) { e in
+                        Text(e.name).tag(e.bundleID)
+                    }
+                }
+                HStack {
+                    Text("其他应用").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("选择应用…") { EditorLauncher.chooseCustomApp() }
+                }
+                Text("灵动岛里悬停某一行时点 📁 按钮，或右键选择「打开目录」；目录取自该终端里 agent 进程的工作目录。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("启动") {
                     Toggle("登录时自动启动", isOn: Binding(
                         get: { settings.launchAtLogin },
                         set: { settings.setLaunchAtLogin($0) }))
