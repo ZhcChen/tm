@@ -36,8 +36,7 @@ final class IslandUI: ObservableObject {
     static let rowHeight: CGFloat = 46
     static let expandedWidth: CGFloat = 500
 
-    // 鼠标离开后几乎立即收起；只留 40ms 防止贴边抖动
-    static let collapseDelay: TimeInterval = 0.04
+    static let footerHeight: CGFloat = 34
     static let expandAnimation = Animation.spring(response: 0.32, dampingFraction: 0.8)
     static let collapseAnimation = Animation.spring(response: 0.2, dampingFraction: 1.0)
 
@@ -45,7 +44,7 @@ final class IslandUI: ObservableObject {
         let m = metrics
         if expanded {
             let rows = max(model.visibleItems.count, 1) + (model.lastError != nil ? 1 : 0)
-            let h = m.notchHeight + CGFloat(rows) * Self.rowHeight + 14
+            let h = m.notchHeight + CGFloat(rows) * Self.rowHeight + 14 + Self.footerHeight
             return CGSize(width: Self.expandedWidth, height: min(h, Self.canvas.height))
         }
         if model.flash != nil {
@@ -76,6 +75,7 @@ final class IslandController {
     private var monitors: [Any] = []
     private var collapseWork: DispatchWorkItem?
     private var cancellables = Set<AnyCancellable>()
+    private lazy var mainWindow = MainWindowController(model: model)
 
     func start() {
         let panel = IslandPanel(contentRect: .zero,
@@ -121,6 +121,18 @@ final class IslandController {
             .store(in: &cancellables)
 
         model.start()
+
+        // 调试：TI_DEBUG_SECTION=设置 等，后台打开主界面并把窗口号写到 /tmp/termisland-debug-window
+        if let name = ProcessInfo.processInfo.environment["TI_DEBUG_SECTION"],
+           let sec = MainSection.allCases.first(where: { $0.rawValue == name || "\($0)" == name }) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                guard let self else { return }
+                self.mainWindow.showInBackground(section: sec)
+                if let n = self.mainWindow.windowNumber {
+                    try? "\(n)".write(toFile: "/tmp/termisland-debug-window", atomically: true, encoding: .utf8)
+                }
+            }
+        }
     }
 
     private func layoutPanel() {
@@ -148,7 +160,7 @@ final class IslandController {
                 self.updateHover()
             }
             collapseWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + IslandUI.collapseDelay, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + AppSettings.shared.collapseDelay, execute: work)
         }
     }
 
@@ -157,5 +169,12 @@ final class IslandController {
         collapseWork?.cancel()
         collapseWork = nil
         withAnimation(IslandUI.collapseAnimation) { ui.expanded = false }
+    }
+
+    func openMain(_ section: MainSection = .sessions) {
+        collapseWork?.cancel()
+        collapseWork = nil
+        withAnimation(IslandUI.collapseAnimation) { ui.expanded = false }
+        mainWindow.show(section: section)
     }
 }

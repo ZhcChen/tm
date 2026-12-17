@@ -3,6 +3,7 @@ import SwiftUI
 struct IslandView: View {
     @ObservedObject var model: StatusModel
     @ObservedObject var ui: IslandUI
+    @ObservedObject var settings = AppSettings.shared
     let controller: IslandController
 
     var body: some View {
@@ -13,6 +14,9 @@ struct IslandView: View {
                 .frame(height: ui.metrics.notchHeight)
             if ui.expanded {
                 list
+                    .transition(.opacity)
+                footer
+                    .frame(height: IslandUI.footerHeight)
                     .transition(.opacity)
             } else if let f = model.flash {
                 FlashRow(item: f)
@@ -91,8 +95,35 @@ struct IslandView: View {
         }
     }
 
+    private var footer: some View {
+        HStack(spacing: 8) {
+            Text("运行 \(model.runningCount) · 完成未看 \(model.doneCount) · 共 \(model.agentCount)")
+                .font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+            Spacer()
+            Button { controller.openMain(.history) } label: {
+                Image(systemName: "clock.arrow.circlepath")
+            }
+            .help("完成记录")
+            Button { controller.openMain(.settings) } label: {
+                Image(systemName: "gearshape")
+            }
+            .help("设置")
+            Button { controller.openMain() } label: {
+                HStack(spacing: 3) {
+                    Text("主界面")
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold))
+                }
+            }
+        }
+        .buttonStyle(IslandButtonStyle())
+        .padding(.horizontal, 16)
+        .overlay(alignment: .top) { Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1).padding(.horizontal, 12) }
+    }
+
     @ViewBuilder private var menu: some View {
-        Toggle("显示没有 agent 的终端", isOn: $model.showShells)
+        Button("打开主界面…") { controller.openMain() }
+        Divider()
+        Toggle("显示没有 agent 的终端", isOn: $settings.showShells)
         Button("全部标为已查看") { model.markAllSeen() }
         Divider()
         Button("退出 TermIsland") { NSApp.terminate(nil) }
@@ -239,4 +270,15 @@ func formatDuration(_ t: TimeInterval) -> String {
     if s < 60 { return "\(s)s" }
     if s < 3600 { return "\(s / 60)m\(String(format: "%02d", s % 60))s" }
     return "\(s / 3600)h\(String(format: "%02d", (s % 3600) / 60))m"
+}
+
+struct IslandButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(.white.opacity(configuration.isPressed ? 0.6 : 0.85))
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(Capsule().fill(Color.white.opacity(configuration.isPressed ? 0.18 : 0.10)))
+            .contentShape(Capsule())
+    }
 }
