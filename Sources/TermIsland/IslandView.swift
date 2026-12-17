@@ -238,7 +238,7 @@ struct ItemRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hover = $0 }
+        .onHover { hover = $0; IslandCursor.hoverClickable($0) }
     }
 
     private func statusText(now: Date) -> String {
@@ -310,7 +310,7 @@ struct GridTile: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hover = $0 }
+        .onHover { hover = $0; IslandCursor.hoverClickable($0) }
         .help(item.title.isEmpty ? item.project : item.title)
     }
 
@@ -447,7 +447,7 @@ struct IslandButtonStyle: ButtonStyle {
                     if shape == .circle { Circle().fill(fill) } else { Capsule().fill(fill) }
                 }
                 .contentShape(Rectangle())
-                .onHover { hover = $0 }
+                .onHover { hover = $0; IslandCursor.hoverClickable($0) }
         }
     }
 }

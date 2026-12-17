@@ -94,6 +94,24 @@ final class IslandUI: ObservableObject {
     }
 }
 
+/// 灵动岛面板不会成为 key window，系统不替它管理光标（会残留下层终端的 I 形光标）。
+/// 这里自己接管：岛内默认箭头，悬停在可点击元素上时手形。
+@MainActor
+enum IslandCursor {
+    private static var clickableHovers = 0
+
+    static func hoverClickable(_ on: Bool) {
+        clickableHovers = max(0, clickableHovers + (on ? 1 : -1))
+        apply()
+    }
+
+    static func reset() { clickableHovers = 0 }
+
+    static func apply() {
+        (clickableHovers > 0 ? NSCursor.pointingHand : NSCursor.arrow).set()
+    }
+}
+
 final class IslandPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
@@ -195,12 +213,16 @@ final class IslandController {
         let inside = ui.shapeRect(model: model).insetBy(dx: -2, dy: -2).contains(p)
         panel.ignoresMouseEvents = !inside
         if inside {
+            IslandCursor.apply()
             collapseWork?.cancel()
             collapseWork = nil
             if !ui.expanded {
                 withAnimation(IslandUI.expandAnimation) { ui.expanded = true }
             }
-        } else if ui.expanded, collapseWork == nil {
+        } else {
+            IslandCursor.reset()
+        }
+        if !inside, ui.expanded, collapseWork == nil {
             let work = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 self.collapseWork = nil
