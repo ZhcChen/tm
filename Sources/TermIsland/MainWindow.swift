@@ -488,15 +488,15 @@ struct HistoryView: View {
                     TableColumn("全部结束") { r in
                         Text(r.finishedAt.formatted(date: .omitted, time: .standard)).monospacedDigit()
                     }
-                    .width(min: 80, ideal: 90, max: 110)
+                    .width(min: 70, ideal: 78, max: 100)
                     TableColumn("目录") { r in Text(r.project).fontWeight(.medium) }
-                        .width(min: 90, ideal: 130)
+                        .width(min: 80, ideal: 100)
                     TableColumn("Agent") { r in Text(r.agent.rawValue) }
-                        .width(min: 60, ideal: 80, max: 100)
+                        .width(min: 55, ideal: 70, max: 90)
                     TableColumn("会话标题") { r in
                         Text(r.title.isEmpty || r.title == r.project ? "—" : r.title).foregroundStyle(.secondary)
                     }
-                    .width(min: 140, ideal: 240)
+                    .width(min: 100, ideal: 150)
                     TableColumn("回合结束") { r in
                         Text(r.turnEndedAt.map { $0.formatted(date: .omitted, time: .standard) } ?? "—")
                             .monospacedDigit().foregroundStyle(.secondary)
