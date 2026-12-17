@@ -26,7 +26,7 @@ struct IslandView: View {
                 .fill(Color.black)
         )
         .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: radius, bottomTrailingRadius: radius))
-        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: size)
+        .animation(ui.expanded ? IslandUI.expandAnimation : IslandUI.collapseAnimation, value: size)
         .animation(.spring(response: 0.35, dampingFraction: 0.8), value: model.flash?.id)
         .contextMenu { menu }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

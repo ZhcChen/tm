@@ -36,6 +36,11 @@ final class IslandUI: ObservableObject {
     static let rowHeight: CGFloat = 46
     static let expandedWidth: CGFloat = 500
 
+    // 鼠标离开后几乎立即收起；只留 40ms 防止贴边抖动
+    static let collapseDelay: TimeInterval = 0.04
+    static let expandAnimation = Animation.spring(response: 0.32, dampingFraction: 0.8)
+    static let collapseAnimation = Animation.spring(response: 0.2, dampingFraction: 1.0)
+
     func size(model: StatusModel) -> CGSize {
         let m = metrics
         if expanded {
@@ -133,17 +138,17 @@ final class IslandController {
             collapseWork?.cancel()
             collapseWork = nil
             if !ui.expanded {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { ui.expanded = true }
+                withAnimation(IslandUI.expandAnimation) { ui.expanded = true }
             }
         } else if ui.expanded, collapseWork == nil {
             let work = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 self.collapseWork = nil
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { self.ui.expanded = false }
+                withAnimation(IslandUI.collapseAnimation) { self.ui.expanded = false }
                 self.updateHover()
             }
             collapseWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + IslandUI.collapseDelay, execute: work)
         }
     }
 
@@ -151,6 +156,6 @@ final class IslandController {
         model.open(item)
         collapseWork?.cancel()
         collapseWork = nil
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { ui.expanded = false }
+        withAnimation(IslandUI.collapseAnimation) { ui.expanded = false }
     }
 }
