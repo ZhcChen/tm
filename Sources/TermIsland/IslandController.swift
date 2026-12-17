@@ -41,9 +41,25 @@ final class IslandUI: ObservableObject {
 
     /// 展开时列表内容是否超出可视高度（用于底部渐隐提示）。
     func listOverflows(model: StatusModel) -> Bool {
-        let rows = max(model.visibleItems.count, 1) + (model.lastError != nil ? 1 : 0)
-        let full = metrics.notchHeight + CGFloat(rows) * Self.rowHeight + 14 + Self.footerHeight
-        return full > canvas.height
+        fullExpandedHeight(model: model) > canvas.height
+    }
+
+    static let gridColumns = 3
+    static let tileHeight: CGFloat = 58
+    static let gridGap: CGFloat = 8
+
+    /// 展开后内容的完整高度（未裁剪）：刘海 + 错误行 + 列表/网格 + 底栏。
+    func fullExpandedHeight(model: StatusModel) -> CGFloat {
+        let n = model.visibleItems.count
+        let errorH: CGFloat = model.lastError != nil ? Self.rowHeight : 0
+        let body: CGFloat
+        if AppSettings.shared.islandGrid && n > 0 {
+            let rows = (n + Self.gridColumns - 1) / Self.gridColumns
+            body = CGFloat(rows) * Self.tileHeight + CGFloat(rows - 1) * Self.gridGap + 6
+        } else {
+            body = CGFloat(max(n, 1)) * Self.rowHeight
+        }
+        return metrics.notchHeight + errorH + body + 14 + Self.footerHeight
     }
     static let sideWidth: CGFloat = 62
 
@@ -61,9 +77,7 @@ final class IslandUI: ObservableObject {
     func size(model: StatusModel) -> CGSize {
         let m = metrics
         if expanded {
-            let rows = max(model.visibleItems.count, 1) + (model.lastError != nil ? 1 : 0)
-            let h = m.notchHeight + CGFloat(rows) * Self.rowHeight + 14 + Self.footerHeight
-            return CGSize(width: Self.expandedWidth, height: min(h, canvas.height))
+            return CGSize(width: Self.expandedWidth, height: min(fullExpandedHeight(model: model), canvas.height))
         }
         if model.flash != nil {
             return CGSize(width: 440, height: m.notchHeight + 52)

@@ -94,9 +94,21 @@ struct IslandView: View {
                         .frame(maxWidth: .infinity)
                         .frame(height: IslandUI.rowHeight)
                 }
-                ForEach(model.visibleItems) { item in
-                    ItemRow(item: item) { controller.open(item) }
-                        .frame(height: IslandUI.rowHeight)
+                if settings.islandGrid {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: IslandUI.gridGap),
+                                             count: IslandUI.gridColumns),
+                              spacing: IslandUI.gridGap) {
+                        ForEach(model.visibleItems) { item in
+                            GridTile(item: item) { controller.open(item) }
+                                .frame(height: IslandUI.tileHeight)
+                        }
+                    }
+                    .padding(.top, 4)
+                } else {
+                    ForEach(model.visibleItems) { item in
+                        ItemRow(item: item) { controller.open(item) }
+                            .frame(height: IslandUI.rowHeight)
+                    }
                 }
             }
             .padding(.horizontal, 10)
@@ -127,11 +139,14 @@ struct IslandView: View {
                 FooterStat(color: .gray, value: model.agentCount, label: "共")
             }
             Spacer(minLength: 8)
-            Button { controller.openMain(.history) } label: {
-                Image(systemName: "clock.arrow.circlepath").frame(width: 30, height: 30)
+            Button {
+                withAnimation(IslandUI.expandAnimation) { settings.islandGrid.toggle() }
+            } label: {
+                Image(systemName: settings.islandGrid ? "list.bullet" : "square.grid.3x2")
+                    .frame(width: 30, height: 30)
             }
             .buttonStyle(IslandButtonStyle(shape: .circle))
-            .help("完成记录")
+            .help(settings.islandGrid ? "切换为列表" : "切换为网格")
             Button { controller.openMain(.settings) } label: {
                 Image(systemName: "gearshape").frame(width: 30, height: 30)
             }
@@ -243,6 +258,70 @@ struct ItemRow: View {
         case .background: return AgentState.backgroundTint
         case .doneUnseen: return .green
         default: return .secondary
+        }
+    }
+}
+
+/// 网格视图的小卡片：状态、目录、agent、时长；会话标题放在悬停提示里。
+struct GridTile: View {
+    let item: TermItem
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    StateIcon(state: item.state).frame(width: 13, height: 13)
+                    Text(item.project)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    if item.needsAttention {
+                        Circle().fill(item.state == .doneUnseen ? Color.green : AgentState.backgroundTint)
+                            .frame(width: 6, height: 6)
+                    }
+                }
+                HStack(spacing: 4) {
+                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                        Text(shortStatus(now: ctx.date))
+                            .font(.system(size: 10, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(item.state.color)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    if item.agent != .none {
+                        Text(item.agent.rawValue)
+                            .font(.system(size: 8, weight: .medium))
+                            .padding(.horizontal, 4).padding(.vertical, 1)
+                            .background(Capsule().fill(Color.white.opacity(0.12)))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(Color.white.opacity(hover ? 0.13 : 0.06)))
+            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(item.needsAttention ? item.state.color.opacity(0.5) : .clear, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .help(item.title.isEmpty ? item.project : item.title)
+    }
+
+    private func shortStatus(now: Date) -> String {
+        let d = formatDuration(now.timeIntervalSince(item.since))
+        switch item.state {
+        case .running: return "运行 \(d)"
+        case .background: return "后台 \(d)"
+        case .doneUnseen: return "完成 \(d)前"
+        case .idle: return "空闲"
+        case .shell: return "终端"
         }
     }
 }

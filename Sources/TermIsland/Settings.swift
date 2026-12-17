@@ -18,6 +18,8 @@ final class AppSettings: ObservableObject {
     @Published var showBackgroundCount: Bool { didSet { d.set(showBackgroundCount, forKey: "showBackgroundCount") } }
     /// 灵动岛展开后的最大高度，占屏幕高度的比例
     @Published var islandMaxFraction: Double { didSet { d.set(islandMaxFraction, forKey: "islandMaxFraction") } }
+    /// 灵动岛展开后用网格（否则列表）
+    @Published var islandGrid: Bool { didSet { d.set(islandGrid, forKey: "islandGrid") } }
     @Published private(set) var launchAtLogin: Bool = false
     @Published private(set) var launchAtLoginError: String?
 
@@ -37,7 +39,7 @@ final class AppSettings: ObservableObject {
         d.register(defaults: [
             "pollInterval": 1.5, "playSound": true, "soundName": "Glass",
             "flashOnComplete": true, "showShells": false, "collapseDelay": 0.04,
-            "notifyTurnEnd": true, "showBackgroundCount": true, "islandMaxFraction": 0.75,
+            "notifyTurnEnd": true, "showBackgroundCount": true, "islandMaxFraction": 0.75, "islandGrid": false,
         ])
         pollInterval = d.double(forKey: "pollInterval")
         playSound = d.bool(forKey: "playSound")
@@ -48,6 +50,7 @@ final class AppSettings: ObservableObject {
         notifyTurnEnd = d.bool(forKey: "notifyTurnEnd")
         showBackgroundCount = d.bool(forKey: "showBackgroundCount")
         islandMaxFraction = d.double(forKey: "islandMaxFraction")
+        islandGrid = d.bool(forKey: "islandGrid")
         refreshLaunchAtLogin()
     }
 
