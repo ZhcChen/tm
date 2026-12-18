@@ -555,6 +555,9 @@ struct SettingsView: View {
                         }
                     }
                     Toggle("显示没有 agent 的普通终端", isOn: $settings.showShells)
+                    Picker("同一状态内排序", selection: $settings.sortMode) {
+                        ForEach(SortMode.allCases) { Text($0.label).tag($0) }
+                    }
                 }
                 Section("完成提醒") {
                     Toggle("灵动岛弹出完成提示", isOn: $settings.flashOnComplete)

@@ -3,6 +3,21 @@ import Combine
 import ServiceManagement
 
 /// 用户设置，存于 UserDefaults。
+/// 同一状态分组内的排序方式。
+enum SortMode: String, CaseIterable, Identifiable {
+    case name       // 按目录名 A→Z（默认）
+    case recent     // 最近变化在前
+    case longest    // 持续最久在前
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .name: return "按名称 A→Z（默认）"
+        case .recent: return "最近变化在前"
+        case .longest: return "持续最久在前"
+        }
+    }
+}
+
 @MainActor
 final class AppSettings: ObservableObject {
     static let shared = AppSettings()
@@ -22,6 +37,8 @@ final class AppSettings: ObservableObject {
     @Published var islandGrid: Bool { didSet { d.set(islandGrid, forKey: "islandGrid") } }
     /// 打开会话目录用的应用（bundle id），默认 VS Code
     @Published var editorBundleID: String { didSet { d.set(editorBundleID, forKey: "editorBundleID") } }
+    /// 同一状态分组内的排序方式
+    @Published var sortMode: SortMode { didSet { d.set(sortMode.rawValue, forKey: "sortMode") } }
     @Published private(set) var launchAtLogin: Bool = false
     @Published private(set) var launchAtLoginError: String?
 
@@ -41,7 +58,7 @@ final class AppSettings: ObservableObject {
         d.register(defaults: [
             "pollInterval": 1.5, "playSound": true, "soundName": "Glass",
             "flashOnComplete": true, "showShells": false, "collapseDelay": 0.04,
-            "notifyTurnEnd": true, "showBackgroundCount": true, "islandMaxFraction": 0.75, "islandGrid": false, "editorBundleID": "com.microsoft.VSCode",
+            "notifyTurnEnd": true, "showBackgroundCount": true, "islandMaxFraction": 0.75, "islandGrid": false, "editorBundleID": "com.microsoft.VSCode", "sortMode": "name",
         ])
         pollInterval = d.double(forKey: "pollInterval")
         playSound = d.bool(forKey: "playSound")
@@ -54,6 +71,7 @@ final class AppSettings: ObservableObject {
         islandMaxFraction = d.double(forKey: "islandMaxFraction")
         islandGrid = d.bool(forKey: "islandGrid")
         editorBundleID = d.string(forKey: "editorBundleID") ?? "com.microsoft.VSCode"
+        sortMode = SortMode(rawValue: d.string(forKey: "sortMode") ?? "") ?? .name
         refreshLaunchAtLogin()
     }
 

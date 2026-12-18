@@ -101,6 +101,23 @@ enum SelfTest {
             m.apply(snap(bgRun))
             check("D 启动即后台运行：不标未看、不提醒", m.items[0].state == .background && !m.items[0].unseen && m.flash == nil)
         }
+        // E：排序——先按状态分组，组内按模式排
+        do {
+            func item(_ name: String, _ st: AgentState, ago: TimeInterval) -> TermItem {
+                TermItem(id: "/dev/\(name)", windowID: 1, tabIndex: 1, project: name, title: "", agent: .claude,
+                         state: st, since: Date(timeIntervalSinceNow: -ago), runStart: nil, turnEndedAt: nil,
+                         bgDetail: nil, unseen: false, isFront: false, reason: "", processes: [])
+            }
+            let list = [item("zeta", .idle, ago: 5), item("Alpha", .idle, ago: 50), item("item10", .running, ago: 1),
+                        item("item2", .running, ago: 100), item("beta", .doneUnseen, ago: 30), item("mid", .background, ago: 9)]
+            let byName = list.sorted { StatusModel.order($0, $1, mode: .name) }.map(\.project)
+            check("E 名称：完成→运行→后台→空闲，组内 A→Z 且数字按数值",
+                  byName == ["beta", "item2", "item10", "mid", "Alpha", "zeta"])
+            let byRecent = list.sorted { StatusModel.order($0, $1, mode: .recent) }.map(\.project)
+            check("E 最近变化在前", byRecent == ["beta", "item10", "item2", "mid", "zeta", "Alpha"])
+            let byLongest = list.sorted { StatusModel.order($0, $1, mode: .longest) }.map(\.project)
+            check("E 持续最久在前", byLongest == ["beta", "item2", "item10", "mid", "Alpha", "zeta"])
+        }
         return ok
     }
 

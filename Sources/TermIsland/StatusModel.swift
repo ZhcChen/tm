@@ -92,10 +92,25 @@ final class StatusModel: ObservableObject {
         return list.sorted(by: Self.order)
     }
 
+    /// 排序：先按状态分组（需要关注 → 运行中 → 后台运行 → 空闲 → 普通终端），
+    /// 组内按设置的方式排（默认目录名 A→Z），最后用 tty 兜底保证顺序稳定。
     static func order(_ a: TermItem, _ b: TermItem) -> Bool {
+        order(a, b, mode: AppSettings.shared.sortMode)
+    }
+
+    static func order(_ a: TermItem, _ b: TermItem, mode: SortMode) -> Bool {
         if a.needsAttention != b.needsAttention { return a.needsAttention }
         if a.state.rank != b.state.rank { return a.state.rank < b.state.rank }
-        return a.since > b.since
+        switch mode {
+        case .name:
+            let c = a.project.localizedStandardCompare(b.project)
+            if c != .orderedSame { return c == .orderedAscending }
+        case .recent:
+            if a.since != b.since { return a.since > b.since }
+        case .longest:
+            if a.since != b.since { return a.since < b.since }
+        }
+        return a.id < b.id
     }
 
     var runningCount: Int { items.filter { $0.state == .running }.count }
