@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # 构建 TermIsland.app（release），输出到 build/TermIsland.app
 # 可选环境变量：VERSION（默认 0.1.0）、BUILD_NUMBER（默认 1）、
-#               UNIVERSAL=1（同时编译 arm64 + x86_64 通用二进制）
+#               ARCH=arm64|x86_64（指定单一架构；不设则按本机架构编译）
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VERSION="${VERSION:-0.1.0}"
 BUILD_NUMBER="${BUILD_NUMBER:-1}"
-if [ "${UNIVERSAL:-0}" = "1" ]; then
-  ARCH_FLAGS=(--arch arm64 --arch x86_64)
-else
-  ARCH_FLAGS=()
-fi
+case "${ARCH:-}" in
+  "") ARCH_FLAGS=() ;;
+  arm64|x86_64) ARCH_FLAGS=(--arch "$ARCH") ;;
+  *) echo "不支持的 ARCH=$ARCH（可选 arm64 / x86_64）" >&2; exit 1 ;;
+esac
 swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"}
 BIN_DIR="$(swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} --show-bin-path)"
 APP=build/TermIsland.app
