@@ -645,6 +645,9 @@ struct DiagnosticsView: View {
                 StatTile(title: "读取耗时") {
                     Text(String(format: "%.0f ms", model.lastPollDuration * 1000))
                 }
+                StatTile(title: "监听进程") {
+                    Text("\(model.watchedProcessCount) 个")
+                }
                 StatTile(title: "最近错误") {
                     Text(model.lastError ?? "无")
                         .foregroundStyle(model.lastError == nil ? Color.secondary : Color.red)

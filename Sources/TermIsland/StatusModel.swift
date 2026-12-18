@@ -83,8 +83,14 @@ final class StatusModel: ObservableObject {
     private var idleStreak: [String: Int] = [:]
     private var flashTask: Task<Void, Never>?
     private var cancellables = Set<AnyCancellable>()
-    var muted = false          // 自测时不发声
+    var muted = false          // 自测时不发声、不监听进程
+    private var pollAgain = false          // 读取进行中又有刷新请求，结束后立即再读一次
+    private var watchKey = ""
+    private var quickRecheck: DispatchWorkItem?
+    private lazy var watcher = ProcessWatcher { [weak self] in self?.poll() }
+    var watchedProcessCount: Int { watcher.watchedCount }
     static let historyLimit = 500
+    static let debugLog = ProcessInfo.processInfo.environment["TI_DEBUG_LOG"] == "1"
     static let turnEndSound = "Tink"
 
     var visibleItems: [TermItem] {
@@ -169,7 +175,7 @@ final class StatusModel: ObservableObject {
     }
 
     private func poll() {
-        guard !polling else { return }
+        guard !polling else { pollAgain = true; return }
         polling = true
         Task.detached(priority: .utility) {
             let t0 = Date()
@@ -188,6 +194,10 @@ final class StatusModel: ObservableObject {
                         NSLog("TermIsland probe error: %@", e.localizedDescription)
                     }
                     self.lastError = e.localizedDescription
+                }
+                if self.pollAgain {
+                    self.pollAgain = false
+                    self.poll()
                 }
             }
         }
@@ -288,8 +298,34 @@ final class StatusModel: ObservableObject {
         if history.count > Self.historyLimit { history.removeLast(history.count - Self.historyLimit) }
         let alive = Set(next.map(\.id))
         idleStreak = idleStreak.filter { alive.contains($0.key) }
+        if Self.debugLog {
+            let before = Set(items.filter { $0.agent != .none }.map(\.id))
+            let after = Set(next.filter { $0.agent != .none }.map(\.id))
+            if before != after {
+                FileHandle.standardError.write(Data("TI \(Date().timeIntervalSince1970) agents=\(after.count) +\(after.subtracting(before).sorted()) -\(before.subtracting(after).sorted())\n".utf8))
+            }
+        }
         items = next
         firstPoll = false
+
+        if !muted {
+            // 终端集合或 agent 变化时，更新进程退出监听
+            let key = next.map { "\($0.id)|\($0.agent.rawValue)" }.sorted().joined(separator: ",")
+            if key != watchKey {
+                watchKey = key
+                watcher.update(ttys: Set(next.map(\.id)))
+            }
+            // 有终端处于「疑似结束」的防抖期时，0.4 秒后补读一次确认，不等下一轮轮询
+            let pendingConfirm = next.contains { $0.state.isActive && (idleStreak[$0.id] ?? 0) == 1 }
+            if pendingConfirm && quickRecheck == nil {
+                let work = DispatchWorkItem { [weak self] in
+                    self?.quickRecheck = nil
+                    self?.poll()
+                }
+                quickRecheck = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+            }
+        }
 
         // 完成优先于回合结束
         if let c = completedEvents.first {
@@ -341,7 +377,8 @@ final class StatusModel: ObservableObject {
         let footer = tail.suffix(8).joined(separator: "\n").lowercased()
         if footer.contains("esc to interrupt") { return (.running, "底部 8 行含「esc to interrupt」") }
         if footer.contains("esc interrupt") { return (.running, "底部 8 行含「esc interrupt」") }
-        if agent == .claude, let first = title.unicodeScalars.first,
+        // Claude Code 与新版 Codex 都会在标题前放转圈字符
+        if let first = title.unicodeScalars.first,
            spinnerScalars.contains(first) || (0x2801...0x28FF).contains(first.value) {
             return (.running, "标题前缀为转圈字符「\(first)」")
         }

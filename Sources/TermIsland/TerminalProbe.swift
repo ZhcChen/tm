@@ -18,6 +18,38 @@ struct TabSnapshot: Decodable {
 enum TerminalProbe {
     static let agentNames = ["claude", "codex", "opencode"]
 
+    /// 批量读取：每项属性一次 Apple Event 取回所有窗口 / 标签页（嵌套数组），
+    /// 比逐个标签页读取快一个数量级（23 个终端约 1.8s → 0.15s）。
+    /// 读取途中有窗口开关导致各数组长度不一致时返回 "MISMATCH"，由调用方退回逐个读取。
+    private static let batchScript = """
+    (() => {
+      const T = Application('Terminal');
+      if (!T.running()) return '[]';
+      const agents = [\(agentNames.map { "'\($0)'" }.joined(separator: ","))];
+      const W = T.windows;
+      const ids = W.id(), names = W.name(), idx = W.index(), mini = W.miniaturized();
+      const ttys = W.tabs.tty(), titles = W.tabs.customTitle(), procs = W.tabs.processes(), sel = W.tabs.selected();
+      const n = ids.length;
+      if ([names, idx, mini, ttys, titles, procs, sel].some(a => a.length !== n)) return 'MISMATCH';
+      for (let i = 0; i < n; i++) {
+        const m = ttys[i].length;
+        if ([titles[i], procs[i], sel[i]].some(a => a.length !== m)) return 'MISMATCH';
+      }
+      const needContents = procs.some(ws => ws.some(p => p.some(x => agents.includes(x))));
+      const contents = needContents ? W.tabs.contents() : null;
+      if (contents && (contents.length !== n || contents.some((c, i) => c.length !== ttys[i].length))) return 'MISMATCH';
+      const out = [];
+      for (let i = 0; i < n; i++) for (let j = 0; j < ttys[i].length; j++) {
+        const isAgent = procs[i][j].some(p => agents.includes(p));
+        const tail = isAgent && contents ? (contents[i][j] || '').split('\\n').filter(l => l.trim().length).slice(-10) : [];
+        out.push({ wid: ids[i], widx: idx[i], wname: names[i], mini: mini[i], ti: j + 1, tty: ttys[i][j],
+                   title: titles[i][j] || '', procs: procs[i][j], selected: sel[i][j], tail });
+      }
+      return JSON.stringify(out);
+    })()
+    """
+
+    /// 逐个标签页读取（慢，但对读取途中窗口开关更稳），仅作批量读取失败时的兜底。
     private static let script = """
     (() => {
       const T = Application('Terminal');
@@ -52,7 +84,10 @@ enum TerminalProbe {
 
     /// 同步执行，调用方需放在后台线程。
     static func snapshot() -> Result<[TabSnapshot], Error> {
-        let output = runOSA(language: "JavaScript", source: script)
+        var output = runOSA(language: "JavaScript", source: batchScript)
+        if case .success("MISMATCH") = output {
+            output = runOSA(language: "JavaScript", source: script)
+        }
         switch output {
         case .failure(let e): return .failure(e)
         case .success(let text):
