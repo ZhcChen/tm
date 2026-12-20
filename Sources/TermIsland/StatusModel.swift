@@ -5,7 +5,12 @@ enum AgentKind: String, CaseIterable {
     case claude = "Claude"
     case codex = "Codex"
     case opencode = "OpenCode"
+    case omp = "Oh My Pi"
     case none = ""
+
+    var searchTerms: String {
+        self == .omp ? "Oh My Pi OMP omp" : rawValue
+    }
 }
 
 enum AgentState: Equatable, CaseIterable {
@@ -273,7 +278,7 @@ final class StatusModel: ObservableObject {
             let item = TermItem(
                 id: s.tty, windowID: s.wid, tabIndex: s.ti,
                 project: Self.project(from: s.wname),
-                title: Self.cleanTitle(s.title),
+                title: Self.cleanTitle(s.title, agent: agent),
                 agent: agent, state: state, since: since, runStart: runStart,
                 turnEndedAt: turnEndedAt,
                 bgDetail: state == .background ? Self.bgDetail(from: verdict.1) : nil,
@@ -361,6 +366,7 @@ final class StatusModel: ObservableObject {
         if procs.contains("claude") { return .claude }
         if procs.contains("codex") { return .codex }
         if procs.contains("opencode") { return .opencode }
+        if procs.contains("omp") { return .omp }
         return .none
     }
 
@@ -368,19 +374,48 @@ final class StatusModel: ObservableObject {
 
     enum Activity { case running, background, idle }
 
+    private enum OMPTitleState { case working, idle, attention, unknown }
+
+    private struct OMPTitleInfo {
+        let state: OMPTitleState
+        let marker: String
+        let label: String
+    }
+
     /// 判定，返回（活动状态, 依据）：
-    /// - 前台运行：底部出现 "esc to interrupt" / "esc interrupt"（三种 agent 通用）；
-    ///   Claude Code 另有标题转圈字符（◐◓◑◒ 或盲文点阵），空闲时是 ✳。
+    /// - 前台运行：底部出现 "esc to interrupt" / "esc interrupt"（各 agent 通用）；
+    ///   Claude Code 另有标题转圈字符（◐◓◑◒ 或盲文点阵），空闲时是 ✳；
+    ///   Oh My Pi 的标题为 `π <spinner> 会话`（运行）、`π > 会话`（空闲）、`π ! 会话`（等待用户）。
     /// - 后台运行：前台空闲，但底部状态栏还挂着后台任务：
-    ///   Claude Code 形如 "· 1 shell · … · ↓ to manage"；Codex 形如 "1 background terminal running"。
+    ///   Claude Code 形如 "· 1 shell · … · ↓ to manage"；Codex 形如 "1 background terminal running"；
+    ///   Oh My Pi 显示 "Subagents · N running" 或状态栏的 agent/job 计数。
     static func judge(agent: AgentKind, title: String, tail: [String]) -> (Activity, String) {
         let footer = tail.suffix(8).joined(separator: "\n").lowercased()
+
+        // OMP 的标题协议直接表达运行状态，优先于尾部文字，避免旧文字或标题前缀干扰。
+        if agent == .omp, let info = parseOMPTitle(title) {
+            switch info.state {
+            case .working:
+                return (.running, "OMP 标题状态为运行中（π \(info.marker)）")
+            case .attention:
+                return (.idle, "OMP 标题状态为等待用户（π \(info.marker)）")
+            case .idle:
+                if let bg = backgroundSignal(agent: .omp, tail: tail) { return (.background, bg) }
+                return (.idle, "OMP 标题状态为空闲（π \(info.marker)）")
+            case .unknown:
+                break
+            }
+        }
+
         if footer.contains("esc to interrupt") { return (.running, "底部 8 行含「esc to interrupt」") }
         if footer.contains("esc interrupt") { return (.running, "底部 8 行含「esc interrupt」") }
         // Claude Code 与新版 Codex 都会在标题前放转圈字符
         if let first = title.unicodeScalars.first,
            spinnerScalars.contains(first) || (0x2801...0x28FF).contains(first.value) {
             return (.running, "标题前缀为转圈字符「\(first)」")
+        }
+        if agent == .omp, let working = ompWorkingTailSignal(tail) {
+            return (.running, working)
         }
         if let bg = backgroundSignal(agent: agent, tail: tail) {
             return (.background, bg)
@@ -410,8 +445,120 @@ final class StatusModel: ObservableObject {
                 }
             }
             if last.contains("to manage") { return "状态栏含「↓ to manage」" }
+        case .omp:
+            return ompBackgroundSignal(tail)
         default:
             break
+        }
+        return nil
+    }
+
+    // MARK: - Oh My Pi
+
+    /// 解析 OMP 的终端标题：`π <状态符> <会话名>`，支持 `tui.titlePrefix` 前缀。
+    /// 关闭 `tui.titleState` 时标题是 `π: <会话名>`，此时只提取标签、不猜状态。
+    private static func parseOMPTitle(_ title: String) -> OMPTitleInfo? {
+        let scalars = Array(title.unicodeScalars)
+        guard !scalars.isEmpty else { return nil }
+
+        var i = 0
+        while i < scalars.count {
+            guard scalars[i] == "π" else { i += 1; continue }
+            let atBoundary = i == 0 || CharacterSet.whitespaces.contains(scalars[i - 1])
+            guard atBoundary else { i += 1; continue }
+
+            if i + 1 == scalars.count {
+                return OMPTitleInfo(state: .unknown, marker: "", label: "")
+            }
+            if scalars[i + 1] == ":" {
+                let label = scalarString(scalars, from: i + 2)
+                return OMPTitleInfo(state: .unknown, marker: ":", label: label)
+            }
+            guard scalars[i + 1] == " ", i + 2 < scalars.count else { i += 1; continue }
+
+            let separator = scalars[i + 2]
+            guard i + 3 == scalars.count || scalars[i + 3] == " " else { i += 1; continue }
+
+            let state: OMPTitleState
+            if separator == ">" {
+                state = .idle
+            } else if separator == "!" {
+                state = .attention
+            } else if spinnerScalars.contains(separator)
+                        || (0x2801...0x28FF).contains(separator.value)
+                        || ["○", "◔", "◕", "●", "-", "\\", "|", "/", ":"].contains(separator) {
+                state = .working
+            } else {
+                i += 1
+                continue
+            }
+
+            let label = i + 4 < scalars.count ? scalarString(scalars, from: i + 4) : ""
+            return OMPTitleInfo(state: state, marker: String(separator), label: label)
+        }
+        return nil
+    }
+
+    private static func scalarString(_ scalars: [Unicode.Scalar], from index: Int) -> String {
+        var view = String.UnicodeScalarView()
+        view.append(contentsOf: scalars[index...])
+        return String(view).trimmingCharacters(in: .whitespaces)
+    }
+
+    /// `tui.titleState=false` 或扩展覆盖标题时的兜底：识别 OMP 的工作行/取消提示。
+    private static func ompWorkingTailSignal(_ tail: [String]) -> String? {
+        for raw in tail.suffix(6) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line == "Working…" || line.contains("Compacting context…")
+                || line.contains("(⎋ to cancel)") || line.contains("(󱊷 to cancel)")
+                || line.contains("(Esc to cancel)") {
+                return "底部含「\(line.prefix(48))」"
+            }
+            if line.hasPrefix("⎋ ") || line.hasPrefix("󱊷 ") {
+                return "底部含工作提示「\(line.prefix(48))」"
+            }
+        }
+        return nil
+    }
+
+    private static let ompSubagentsRegex = try! NSRegularExpression(
+        pattern: #"(?i)\bSubagents\b[^\d]{0,12}(\d+)\s+running\b"#)
+
+    /// OMP 回合结束后，子代理 HUD 或状态栏的 agent/job 徽标仍显示计数。
+    private static func ompBackgroundSignal(_ tail: [String]) -> String? {
+        var agents: Int?
+        var jobs: Int?
+        for line in tail.suffix(10) {
+            if agents == nil, let hit = ompSubagentsRegex.firstMatch(
+                in: line, range: NSRange(line.startIndex..., in: line)),
+               let range = Range(hit.range(at: 1), in: line) {
+                agents = Int(line[range])
+            }
+            if agents == nil { agents = badgeCount(in: line, icons: ["👥", "", "AG"]) }
+            if jobs == nil { jobs = badgeCount(in: line, icons: ["⚙", "", "bg"]) }
+        }
+
+        var parts: [String] = []
+        if let agents { parts.append("\(agents) agent\(agents == 1 ? "" : "s")") }
+        if let jobs { parts.append("\(jobs) job\(jobs == 1 ? "" : "s")") }
+        guard !parts.isEmpty else { return nil }
+        return "底部后台任务「\(parts.joined(separator: " / "))」"
+    }
+
+    private static func badgeCount(in line: String, icons: [String]) -> Int? {
+        for icon in icons {
+            guard let range = line.range(of: icon) else { continue }
+            if range.lowerBound != line.startIndex,
+               !line[line.index(before: range.lowerBound)].isWhitespace {
+                continue
+            }
+            var rest = line[range.upperBound...]
+            while let first = rest.first, first == " " { rest = rest.dropFirst() }
+            let digits = rest.prefix(while: \.isNumber)
+            guard !digits.isEmpty else { continue }
+            let after = rest.dropFirst(digits.count)
+            guard after.isEmpty || after.first?.isWhitespace == true, let count = Int(digits) else { continue }
+            return count
         }
         return nil
     }
@@ -421,7 +568,10 @@ final class StatusModel: ObservableObject {
         return first.trimmingCharacters(in: .whitespaces)
     }
 
-    static func cleanTitle(_ title: String) -> String {
+    static func cleanTitle(_ title: String, agent: AgentKind) -> String {
+        if agent == .omp, let info = parseOMPTitle(title) {
+            return info.label
+        }
         var t = Substring(title)
         while let c = t.unicodeScalars.first,
               spinnerScalars.contains(c) || c == "✳" || (0x2800...0x28FF).contains(c.value) || c == " " {

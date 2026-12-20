@@ -49,23 +49,13 @@ final class ProcessWatcher {
     var watchedCount: Int { sources.count }
 
     nonisolated private static func interestingPids(ttys: Set<String>) -> Set<pid_t> {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/bin/ps")
-        p.arguments = ["-A", "-o", "pid=,tty=,comm="]
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-        do { try p.run() } catch { return [] }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
         var result = Set<pid_t>()
-        for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
-            let parts = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
-            guard parts.count == 3, ttys.contains(String(parts[1])), let pid = pid_t(parts[0]) else { continue }
-            let comm = (String(parts[2]) as NSString).lastPathComponent
+        for proc in AgentProcessProbe.all() {
+            guard ttys.contains(proc.tty) else { continue }
+            let comm = (proc.comm as NSString).lastPathComponent
             if comm == "login" || comm.hasPrefix("-") || comm.hasSuffix("sh")
-                || TerminalProbe.agentNames.contains(comm) {
-                result.insert(pid)
+                || proc.isKnownAgent {
+                result.insert(proc.pid)
             }
         }
         return result

@@ -9,14 +9,15 @@ struct TabSnapshot: Decodable {
     let ti: Int           // tab index，从 1 开始
     let tty: String
     let title: String     // tab 的 custom title（agent 写入的标题）
-    let procs: [String]
+    var procs: [String]
     let selected: Bool
     let tail: [String]    // 屏幕末尾若干非空行（仅 agent 标签页）
 }
 
 /// 通过 JXA 读取 Terminal.app 的窗口与标签页状态。只读，不改变终端。
 enum TerminalProbe {
-    static let agentNames = ["claude", "codex", "opencode"]
+    /// Bun 脚本的进程名是 `bun`/`bunx`，读取尾部文字时也要覆盖；随后再用参数确认是不是 omp。
+    private static let contentNames = AgentProcessProbe.contentTriggerNames
 
     /// 批量读取：每项属性一次 Apple Event 取回所有窗口 / 标签页（嵌套数组），
     /// 比逐个标签页读取快一个数量级（23 个终端约 1.8s → 0.15s）。
@@ -25,7 +26,7 @@ enum TerminalProbe {
     (() => {
       const T = Application('Terminal');
       if (!T.running()) return '[]';
-      const agents = [\(agentNames.map { "'\($0)'" }.joined(separator: ","))];
+      const agents = [\(contentNames.map { "'\($0)'" }.joined(separator: ","))];
       const W = T.windows;
       const ids = W.id(), names = W.name(), idx = W.index(), mini = W.miniaturized();
       const ttys = W.tabs.tty(), titles = W.tabs.customTitle(), procs = W.tabs.processes(), sel = W.tabs.selected();
@@ -54,7 +55,7 @@ enum TerminalProbe {
     (() => {
       const T = Application('Terminal');
       if (!T.running()) return '[]';
-      const agents = [\(agentNames.map { "'\($0)'" }.joined(separator: ","))];
+      const agents = [\(contentNames.map { "'\($0)'" }.joined(separator: ","))];
       const out = [];
       const wins = T.windows();
       for (let i = 0; i < wins.length; i++) {
@@ -93,10 +94,34 @@ enum TerminalProbe {
         case .success(let text):
             do {
                 let data = Data(text.utf8)
-                return .success(try JSONDecoder().decode([TabSnapshot].self, from: data))
+                var snaps = try JSONDecoder().decode([TabSnapshot].self, from: data)
+                decorateOMP(&snaps)
+                return .success(snaps)
             } catch {
                 return .failure(error)
             }
+        }
+    }
+
+    /// Bun 安装的 omp 在 Terminal 的 processes 里只显示 bun；按 tty 查一次完整参数，
+    /// 确认后补上合成的 `omp` 进程名，后续状态判定与进程监听都走统一路径。
+    private static func decorateOMP(_ snaps: inout [TabSnapshot]) {
+        let runtimeTTYs = Set(
+            snaps.filter { snap in
+                snap.procs.contains(where: AgentProcessProbe.isBunRuntime)
+            }.map { AgentProcessProbe.normalizeTTY($0.tty) }
+        )
+        guard !runtimeTTYs.isEmpty else { return }
+
+        let ompTTYs = Set(
+            AgentProcessProbe.onTTYs(runtimeTTYs)
+                .filter(\.isOMP)
+                .map(\.tty)
+        )
+        guard !ompTTYs.isEmpty else { return }
+
+        for i in snaps.indices where ompTTYs.contains(AgentProcessProbe.normalizeTTY(snaps[i].tty)) {
+            if !snaps[i].procs.contains("omp") { snaps[i].procs.append("omp") }
         }
     }
 

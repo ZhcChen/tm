@@ -94,15 +94,12 @@ enum EditorLauncher {
 
     nonisolated static func workingDirectory(tty: String) -> URL? {
         let short = tty.replacingOccurrences(of: "/dev/", with: "")
-        guard let ps = run("/bin/ps", ["-t", short, "-o", "pid=,comm="]) else { return nil }
         var agentPid: String?
         var shellPid: String?
-        for line in ps.split(separator: "\n") {
-            let parts = line.trimmingCharacters(in: .whitespaces).split(separator: " ", maxSplits: 1)
-            guard parts.count == 2 else { continue }
-            let pid = String(parts[0])
-            let comm = (String(parts[1]) as NSString).lastPathComponent
-            if agentPid == nil, TerminalProbe.agentNames.contains(comm) { agentPid = pid }
+        for proc in AgentProcessProbe.onTTYs([short]) {
+            let pid = String(proc.pid)
+            let comm = (proc.comm as NSString).lastPathComponent
+            if agentPid == nil, proc.isKnownAgent { agentPid = pid }
             if comm.hasPrefix("-") || comm.hasSuffix("sh") { shellPid = pid }
         }
         guard let pid = agentPid ?? shellPid,

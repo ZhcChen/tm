@@ -396,7 +396,7 @@ struct SessionsView: View {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         return base
             .filter { filter.match($0.state) }
-            .filter { q.isEmpty || "\($0.project) \($0.title) \($0.agent.rawValue) \($0.id)".lowercased().contains(q) }
+            .filter { q.isEmpty || "\($0.project) \($0.title) \($0.agent.searchTerms) \($0.id)".lowercased().contains(q) }
             .sorted(by: StatusModel.order)
     }
 
