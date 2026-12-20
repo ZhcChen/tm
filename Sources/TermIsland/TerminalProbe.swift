@@ -144,6 +144,19 @@ enum TerminalProbe {
         }
     }
 
+    /// 在 Terminal.app 中新建一个前台窗口。
+    static func newWindow() {
+        let src = """
+        tell application "Terminal"
+            activate
+            do script ""
+        end tell
+        """
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = runOSA(language: "AppleScript", source: src)
+        }
+    }
+
     struct OSAError: LocalizedError {
         let message: String
         var errorDescription: String? { message }

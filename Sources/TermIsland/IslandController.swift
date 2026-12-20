@@ -249,6 +249,13 @@ final class IslandController {
         withAnimation(IslandUI.collapseAnimation) { ui.expanded = false }
     }
 
+    func newTerminal() {
+        TerminalProbe.newWindow()
+        collapseWork?.cancel()
+        collapseWork = nil
+        withAnimation(IslandUI.collapseAnimation) { ui.expanded = false }
+    }
+
     func openMain(_ section: MainSection = .sessions) {
         collapseWork?.cancel()
         collapseWork = nil

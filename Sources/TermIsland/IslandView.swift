@@ -147,11 +147,12 @@ struct IslandView: View {
             }
             .buttonStyle(IslandButtonStyle(shape: .circle))
             .help(settings.islandGrid ? "切换为列表" : "切换为网格")
-            Button { controller.openMain(.settings) } label: {
-                Image(systemName: "gearshape").frame(width: 30, height: 30)
+            Button { controller.newTerminal() } label: {
+                Image(systemName: "macwindow.badge.plus").frame(width: 30, height: 30)
             }
             .buttonStyle(IslandButtonStyle(shape: .circle))
-            .help("设置")
+            .help("新建终端")
+            .accessibilityLabel("新建终端")
             Button { controller.openMain() } label: {
                 HStack(spacing: 5) {
                     Text("主界面")
