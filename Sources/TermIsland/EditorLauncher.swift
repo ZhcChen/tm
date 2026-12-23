@@ -95,14 +95,16 @@ enum EditorLauncher {
     nonisolated static func workingDirectory(tty: String) -> URL? {
         let short = tty.replacingOccurrences(of: "/dev/", with: "")
         var agentPid: String?
+        var loginShellPid: String?
         var shellPid: String?
         for proc in AgentProcessProbe.onTTYs([short]) {
             let pid = String(proc.pid)
             let comm = (proc.comm as NSString).lastPathComponent
             if agentPid == nil, proc.isKnownAgent { agentPid = pid }
-            if comm.hasPrefix("-") || comm.hasSuffix("sh") { shellPid = pid }
+            if loginShellPid == nil, comm.hasPrefix("-") { loginShellPid = pid }
+            if shellPid == nil, comm.hasSuffix("sh") { shellPid = pid }
         }
-        guard let pid = agentPid ?? shellPid,
+        guard let pid = agentPid ?? loginShellPid ?? shellPid,
               let out = run("/usr/sbin/lsof", ["-a", "-p", pid, "-d", "cwd", "-Fn"]) else { return nil }
         guard let line = out.split(separator: "\n").first(where: { $0.hasPrefix("n") }) else { return nil }
         let path = String(line.dropFirst())

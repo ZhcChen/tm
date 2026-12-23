@@ -85,9 +85,9 @@ enum TerminalProbe {
 
     /// 同步执行，调用方需放在后台线程。
     static func snapshot() -> Result<[TabSnapshot], Error> {
-        var output = runOSA(language: "JavaScript", source: batchScript)
+        var output = runOSA(language: "JavaScript", source: batchScript, timeout: 15)
         if case .success("MISMATCH") = output {
-            output = runOSA(language: "JavaScript", source: script)
+            output = runOSA(language: "JavaScript", source: script, timeout: 15)
         }
         switch output {
         case .failure(let e): return .failure(e)
@@ -140,7 +140,7 @@ enum TerminalProbe {
         end tell
         """
         DispatchQueue.global(qos: .userInitiated).async {
-            _ = runOSA(language: "AppleScript", source: src)
+            _ = runOSA(language: "AppleScript", source: src, timeout: 5)
         }
     }
 
@@ -153,7 +153,7 @@ enum TerminalProbe {
         end tell
         """
         DispatchQueue.global(qos: .userInitiated).async {
-            _ = runOSA(language: "AppleScript", source: src)
+            _ = runOSA(language: "AppleScript", source: src, timeout: 5)
         }
     }
 
@@ -162,22 +162,53 @@ enum TerminalProbe {
         var errorDescription: String? { message }
     }
 
-    private static func runOSA(language: String, source: String) -> Result<String, Error> {
+    private final class DataBox: @unchecked Sendable {
+        var data = Data()
+    }
+
+    private static func runOSA(language: String, source: String, timeout: TimeInterval = 15) -> Result<String, Error> {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         p.arguments = ["-l", language, "-e", source]
         let out = Pipe(), err = Pipe()
         p.standardOutput = out
         p.standardError = err
+
+        let exitSem = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in exitSem.signal() }
         do { try p.run() } catch { return .failure(error) }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        let edata = err.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
+
+        // 并行读取双管道，防止 stderr/stdout 缓冲写满导致死锁。
+        let outBox = DataBox(), errBox = DataBox()
+        let readGroup = DispatchGroup()
+        let outHandle = out.fileHandleForReading, errHandle = err.fileHandleForReading
+        readGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            outBox.data = outHandle.readDataToEndOfFile()
+            readGroup.leave()
+        }
+        readGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            errBox.data = errHandle.readDataToEndOfFile()
+            readGroup.leave()
+        }
+
+        if exitSem.wait(timeout: .now() + timeout) == .timedOut {
+            p.terminate()
+            if exitSem.wait(timeout: .now() + 0.5) == .timedOut {
+                kill(p.processIdentifier, SIGKILL)
+                _ = exitSem.wait(timeout: .now() + 0.5)
+            }
+            _ = readGroup.wait(timeout: .now() + 0.5)
+            return .failure(OSAError(message: "osascript 执行超时（\(Int(timeout))s）"))
+        }
+
+        _ = readGroup.wait(timeout: .now() + 1.0)
         if p.terminationStatus != 0 {
-            return .failure(OSAError(message: String(decoding: edata, as: UTF8.self)
+            return .failure(OSAError(message: String(decoding: errBox.data, as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines)))
         }
-        return .success(String(decoding: data, as: UTF8.self)
+        return .success(String(decoding: outBox.data, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines))
     }
 }
