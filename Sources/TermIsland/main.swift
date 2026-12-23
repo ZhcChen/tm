@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var controller: IslandController?
@@ -66,6 +67,28 @@ if let i = CommandLine.arguments.firstIndex(of: "--cwd") {
 
 if CommandLine.arguments.contains("--selftest") {
     exit(MainActor.assumeIsolated { SelfTest.run() } ? 0 : 1)
+}
+
+// 登录时自动启动：--login on|off|status（必须在 .app 包内运行）
+if let i = CommandLine.arguments.firstIndex(of: "--login") {
+    let svc = SMAppService.mainApp
+    let arg = i + 1 < CommandLine.arguments.count ? CommandLine.arguments[i + 1] : "status"
+    do {
+        switch arg {
+        case "on": try svc.register()
+        case "off": try svc.unregister()
+        case "status": break
+        default:
+            print("用法：--login on|off|status")
+            exit(2)
+        }
+    } catch {
+        print("登录项操作失败：\(error.localizedDescription)")
+        exit(1)
+    }
+    let status = svc.status
+    print("login item: \(status == .enabled ? "enabled" : status == .notRegistered ? "notRegistered" : String(describing: status))")
+    exit(status == .enabled ? (arg == "off" ? 1 : 0) : (arg == "on" ? 1 : 0))
 }
 
 let app = NSApplication.shared
