@@ -6,14 +6,20 @@ enum AgentKind: String, CaseIterable {
     case codex = "Codex"
     case opencode = "OpenCode"
     case omp = "Oh My Pi"
+    case agy = "Antigravity"
     case none = ""
 
     var searchTerms: String {
-        self == .omp ? "Oh My Pi OMP omp" : rawValue
+        switch self {
+        case .omp: return "Oh My Pi OMP omp"
+        case .agy: return "Antigravity AGY agy"
+        default: return rawValue
+        }
     }
 }
 
 enum AgentState: Equatable, CaseIterable {
+    case waiting        // 阻塞等待用户选择 / 授权确认
     case running        // 正在执行（前台回合进行中）
     case background     // 前台回合已结束，但仍有后台子代理 / 后台 shell 在跑
     case doneUnseen     // 刚完成，还没去看
@@ -38,8 +44,8 @@ struct TermItem: Identifiable, Equatable {
     var reason: String      // 判定依据（诊断用）
     var processes: [String]
 
-    /// 需要你关注：完成未看，或回合结束但还没看
-    var needsAttention: Bool { state == .doneUnseen || (state == .background && unseen) }
+    /// 需要你关注：等你处理、完成未看，或回合结束但还没看
+    var needsAttention: Bool { state == .waiting || state == .doneUnseen || (state == .background && unseen) }
 
     var displayLabel: String {
         if state == .background && unseen { return "回合结束·未看" }
@@ -65,7 +71,7 @@ struct CompletionRecord: Identifiable, Equatable {
 
 /// 灵动岛短暂展开的提示。
 struct FlashEvent: Equatable {
-    enum Kind: Equatable { case completed, turnEnded }
+    enum Kind: Equatable { case waiting, completed, turnEnded }
     let kind: Kind
     let item: TermItem
     let id = UUID()
@@ -92,10 +98,15 @@ final class StatusModel: ObservableObject {
     private var pollAgain = false          // 读取进行中又有刷新请求，结束后立即再读一次
     private var watchKey = ""
     private var quickRecheck: DispatchWorkItem?
-    private lazy var watcher = ProcessWatcher { [weak self] in self?.poll() }
+    private lazy var watcher = ProcessWatcher { [weak self] in
+        // 进程退出后清空 watchKey，确保同一 tty 快速重启同名 agent 也会重新挂监听
+        self?.watchKey = ""
+        self?.poll()
+    }
     var watchedProcessCount: Int { watcher.watchedCount }
     static let historyLimit = 500
     static let debugLog = ProcessInfo.processInfo.environment["TI_DEBUG_LOG"] == "1"
+    static let waitingSound = "Ping"
     static let turnEndSound = "Tink"
 
     var visibleItems: [TermItem] {
@@ -124,10 +135,13 @@ final class StatusModel: ObservableObject {
         return a.id < b.id
     }
 
+    var waitingCount: Int { items.filter { $0.state == .waiting }.count }
     var runningCount: Int { items.filter { $0.state == .running }.count }
     var backgroundCount: Int { items.filter { $0.state == .background }.count }
     var doneCount: Int { items.filter { $0.state == .doneUnseen }.count }
     var turnEndUnseenCount: Int { items.filter { $0.state == .background && $0.unseen }.count }
+    /// 需要查看的完成/回合结束总数（用于顶栏、底栏、侧栏与“全部标为已看”统一口径）
+    var unseenDoneCount: Int { doneCount + turnEndUnseenCount }
     var agentCount: Int { items.filter { $0.agent != .none }.count }
 
     func start() {
@@ -151,10 +165,19 @@ final class StatusModel: ObservableObject {
 
     func open(_ item: TermItem) {
         markSeen(item.id)
+        dismissFlash()
         TerminalProbe.focus(windowID: item.windowID, tabIndex: item.tabIndex)
     }
 
+    /// 立刻收起完成/回合结束提示条（点击提示后不等定时消失）。
+    func dismissFlash() {
+        flashTask?.cancel()
+        flashTask = nil
+        flash = nil
+    }
+
     func open(_ record: CompletionRecord) {
+        dismissFlash()
         if let item = items.first(where: { $0.id == record.tty }) {
             open(item)
         } else {
@@ -217,6 +240,7 @@ final class StatusModel: ObservableObject {
         let terminalFront = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.Terminal"
         let old = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var next: [TermItem] = []
+        var waitingEvents: [TermItem] = []
         var completedEvents: [TermItem] = []
         var turnEndEvents: [TermItem] = []
 
@@ -234,6 +258,9 @@ final class StatusModel: ObservableObject {
             if agent == .none {
                 state = .shell
                 idleStreak[s.tty] = nil
+            } else if verdict.0 == .waiting {
+                state = .waiting
+                idleStreak[s.tty] = 0
             } else if verdict.0 == .running {
                 state = .running
                 idleStreak[s.tty] = 0
@@ -285,6 +312,9 @@ final class StatusModel: ObservableObject {
                 unseen: unseen, isFront: isFront,
                 reason: verdict.1, processes: s.procs)
 
+            if !firstPoll && prev?.state != .waiting && state == .waiting && !isFront {
+                waitingEvents.append(item)
+            }
             if turnJustEnded && unseen { turnEndEvents.append(item) }
 
             // 本轮全部结束（无论是否正在看着该终端，都记入历史）
@@ -332,8 +362,11 @@ final class StatusModel: ObservableObject {
             }
         }
 
-        // 完成优先于回合结束
-        if let c = completedEvents.first {
+        // 等你处理优先于完成，完成优先于回合结束
+        if let w = waitingEvents.first {
+            if settings.playSound && !muted { NSSound(named: NSSound.Name(Self.waitingSound))?.play() }
+            if settings.flashOnComplete { showFlash(FlashEvent(kind: .waiting, item: w)) }
+        } else if let c = completedEvents.first {
             if settings.playSound && !muted { NSSound(named: NSSound.Name(settings.soundName))?.play() }
             if settings.flashOnComplete { showFlash(FlashEvent(kind: .completed, item: c)) }
         } else if let t = turnEndEvents.first, settings.notifyTurnEnd {
@@ -367,12 +400,13 @@ final class StatusModel: ObservableObject {
         if procs.contains("codex") { return .codex }
         if procs.contains("opencode") { return .opencode }
         if procs.contains("omp") { return .omp }
+        if procs.contains("agy") { return .agy }
         return .none
     }
 
     private static let spinnerScalars: Set<Unicode.Scalar> = ["◐", "◓", "◑", "◒"]
 
-    enum Activity { case running, background, idle }
+    enum Activity { case waiting, running, background, idle }
 
     private enum OMPTitleState { case working, idle, attention, unknown }
 
@@ -398,7 +432,7 @@ final class StatusModel: ObservableObject {
             case .working:
                 return (.running, "OMP 标题状态为运行中（π \(info.marker)）")
             case .attention:
-                return (.idle, "OMP 标题状态为等待用户（π \(info.marker)）")
+                return (.waiting, "OMP 标题状态为等待用户（π \(info.marker)）")
             case .idle:
                 if let bg = backgroundSignal(agent: .omp, tail: tail) { return (.background, bg) }
                 return (.idle, "OMP 标题状态为空闲（π \(info.marker)）")
@@ -407,6 +441,21 @@ final class StatusModel: ObservableObject {
             }
         }
 
+        // Antigravity CLI 状态栏：优先识别等待用户（⚑ N needs you），
+        // 再判定运行中（esc to cancel；空闲时是 ? for shortcuts）。
+        // 只查底部状态栏行，避免正文回复里提到该文案时误判。
+        if agent == .agy {
+            let statusText = agyStatusLines(tail).joined(separator: "\n")
+            if let n = agyCount(matching: agyNeedsYouRegex, in: statusText) {
+                return (.waiting, "底部状态栏含「\(n) needs you」")
+            }
+            if statusText.lowercased().contains("needs you") {
+                return (.waiting, "底部状态栏含「needs you」")
+            }
+            if statusText.lowercased().contains("esc to cancel") {
+                return (.running, "底部状态栏含「esc to cancel」")
+            }
+        }
         if footer.contains("esc to interrupt") { return (.running, "底部 8 行含「esc to interrupt」") }
         if footer.contains("esc interrupt") { return (.running, "底部 8 行含「esc interrupt」") }
         // Claude Code 与新版 Codex 都会在标题前放转圈字符
@@ -447,6 +496,8 @@ final class StatusModel: ObservableObject {
             if last.contains("to manage") { return "状态栏含「↓ to manage」" }
         case .omp:
             return ompBackgroundSignal(tail)
+        case .agy:
+            return agyBackgroundSignal(tail)
         default:
             break
         }
@@ -521,6 +572,62 @@ final class StatusModel: ObservableObject {
         return nil
     }
 
+    private static let agyNeedsYouRegex = try! NSRegularExpression(
+        pattern: #"(?i)\b(\d+)\s+needs\s+you\b"#)
+    private static let agyTasksRegex = try! NSRegularExpression(
+        pattern: #"(?i)(\d+)\s+tasks?(?:\(s\))?\s*·\s*/tasks"#)
+    private static let agySubagentsRegex = try! NSRegularExpression(
+        pattern: #"(?i)(\d+)\s+subagents?(?:\(s\))?\s*·\s*/agents"#)
+
+    /// 提取 Antigravity CLI 最底部状态栏（最后一条横向分隔线之后的行），
+    /// 避免聊天正文里引用 "esc to cancel" / "4 subagents · /agents" 时误判。
+    private static func agyStatusLines(_ tail: [String]) -> ArraySlice<String> {
+        if let sep = tail.lastIndex(where: { isHorizontalRule($0) }) {
+            let after = tail.index(after: sep)
+            if after < tail.endIndex { return tail[after...] }
+        }
+        return tail.suffix(2)
+    }
+
+    private static func isHorizontalRule(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        return trimmed.count >= 8 && trimmed.unicodeScalars.allSatisfy { $0 == "─" }
+    }
+
+    private static func agyCount(matching regex: NSRegularExpression, in text: String) -> Int? {
+        guard let hit = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(hit.range(at: 1), in: text),
+              let n = Int(text[range]), n > 0 else { return nil }
+        return n
+    }
+
+    /// Antigravity CLI 回合结束后，状态栏仍显示后台任务或子代理计数
+    /// （如 "1 task(s) · /tasks"、"4 subagents · /agents"）；
+    /// 仅剩定时器时显示 "Waiting for 1h timer · 59m left"。
+    private static func agyBackgroundSignal(_ tail: [String]) -> String? {
+        let statusText = agyStatusLines(tail).joined(separator: "\n")
+        var parts: [String] = []
+        if let n = agyCount(matching: agyTasksRegex, in: statusText) {
+            parts.append("\(n) task\(n == 1 ? "" : "s")")
+        }
+        if let n = agyCount(matching: agySubagentsRegex, in: statusText) {
+            parts.append("\(n) subagent\(n == 1 ? "" : "s")")
+        }
+        if !parts.isEmpty {
+            return "底部后台任务「\(parts.joined(separator: " / "))」"
+        }
+        for line in tail.suffix(8) {
+            let lower = line.lowercased()
+            if lower.contains("waiting for"), lower.contains("timer") {
+                return "底部后台任务「timer」"
+            }
+            if lower.contains("background tasks are running") {
+                return "底部后台任务「background tasks」"
+            }
+        }
+        return nil
+    }
+
     private static let ompSubagentsRegex = try! NSRegularExpression(
         pattern: #"(?i)\bSubagents\b[^\d]{0,12}(\d+)\s+running\b"#)
 
@@ -528,14 +635,21 @@ final class StatusModel: ObservableObject {
     private static func ompBackgroundSignal(_ tail: [String]) -> String? {
         var agents: Int?
         var jobs: Int?
-        for line in tail.suffix(10) {
+        let statusStart = max(0, tail.count - 2)
+        for (idx, line) in tail.suffix(10).enumerated() {
+            let lineIndex = max(0, tail.count - 10) + idx
             if agents == nil, let hit = ompSubagentsRegex.firstMatch(
                 in: line, range: NSRange(line.startIndex..., in: line)),
-               let range = Range(hit.range(at: 1), in: line) {
-                agents = Int(line[range])
+               let range = Range(hit.range(at: 1), in: line), let n = Int(line[range]), n > 0 {
+                agents = n
             }
-            if agents == nil { agents = badgeCount(in: line, icons: ["👥", "", "AG"]) }
-            if jobs == nil { jobs = badgeCount(in: line, icons: ["⚙", "", "bg"]) }
+            let inStatus = lineIndex >= statusStart
+            if agents == nil {
+                agents = badgeCount(in: line, icons: inStatus ? ["👥", "", "AG"] : ["👥", ""])
+            }
+            if jobs == nil {
+                jobs = badgeCount(in: line, icons: inStatus ? ["⚙", "", "bg"] : ["⚙", ""])
+            }
         }
 
         var parts: [String] = []
@@ -557,7 +671,8 @@ final class StatusModel: ObservableObject {
             let digits = rest.prefix(while: \.isNumber)
             guard !digits.isEmpty else { continue }
             let after = rest.dropFirst(digits.count)
-            guard after.isEmpty || after.first?.isWhitespace == true, let count = Int(digits) else { continue }
+            guard after.isEmpty || after.first?.isWhitespace == true,
+                  let count = Int(digits), count > 0 else { continue }
             return count
         }
         return nil
@@ -569,6 +684,12 @@ final class StatusModel: ObservableObject {
     }
 
     static func cleanTitle(_ title: String, agent: AgentKind) -> String {
+        if agent == .agy {
+            // Terminal 标签页默认标题是「终端」，agy 在普通 Terminal 里不设置会话标题；
+            // 若该标签页之前运行过 omp，可能残留 "π > …" 标题，一并视为空。
+            let t = title.trimmingCharacters(in: .whitespaces)
+            return (t == "终端" || t == "Terminal" || parseOMPTitle(t) != nil) ? "" : t
+        }
         if agent == .omp, let info = parseOMPTitle(title) {
             return info.label
         }
@@ -585,16 +706,18 @@ final class StatusModel: ObservableObject {
 extension AgentState {
     var rank: Int {
         switch self {
-        case .doneUnseen: return 0
-        case .running: return 1
-        case .background: return 2
-        case .idle: return 3
-        case .shell: return 4
+        case .waiting: return 0
+        case .doneUnseen: return 1
+        case .running: return 2
+        case .background: return 3
+        case .idle: return 4
+        case .shell: return 5
         }
     }
 
     var label: String {
         switch self {
+        case .waiting: return "等你处理"
         case .running: return "运行中"
         case .background: return "后台运行"
         case .doneUnseen: return "完成未看"

@@ -13,7 +13,7 @@ struct AgentProcessInfo {
 /// 识别终端里的 agent 进程。Bun 安装的 `omp` 在 macOS 上的进程名仍是 `bun`，
 /// 必须结合完整参数判断，不能把所有 Bun 进程都当成 Oh My Pi。
 enum AgentProcessProbe {
-    static let knownAgentNames = ["claude", "codex", "opencode", "omp"]
+    static let knownAgentNames = ["claude", "codex", "opencode", "omp", "agy"]
     static let contentTriggerNames = knownAgentNames + ["bun", "bunx"]
 
     static func isBunRuntime(_ comm: String) -> Bool {

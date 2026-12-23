@@ -198,9 +198,10 @@ struct MainView: View {
             Spacer()
 
             VStack(alignment: .leading, spacing: 6) {
+                summaryRow(color: .pink, label: "等你处理", value: model.waitingCount)
                 summaryRow(color: .orange, label: "运行中", value: model.runningCount)
                 summaryRow(color: AgentState.backgroundTint, label: "后台运行", value: model.backgroundCount)
-                summaryRow(color: .green, label: "完成未看", value: model.doneCount)
+                summaryRow(color: .green, label: "未看", value: model.unseenDoneCount)
                 summaryRow(color: .secondary, label: "agent 终端", value: model.agentCount)
             }
             .padding(14)
@@ -221,6 +222,7 @@ struct MainView: View {
 
     private func badge(for s: MainSection) -> SidebarBadge? {
         switch s {
+        case .sessions where model.waitingCount > 0: return .count(model.waitingCount, .pink)
         case .sessions where model.runningCount > 0: return .count(model.runningCount, .orange)
         case .history where !model.history.isEmpty: return .count(model.history.count, .secondary)
         case .diagnostics where model.lastError != nil: return .warning
@@ -371,11 +373,12 @@ struct Card<Content: View>: View {
 // MARK: - 会话总览
 
 enum StateFilter: String, CaseIterable, Identifiable {
-    case all = "全部", running = "运行中", background = "后台运行", done = "完成未看", idle = "空闲", shell = "普通终端"
+    case all = "全部", waiting = "等你处理", running = "运行中", background = "后台运行", done = "完成未看", idle = "空闲", shell = "普通终端"
     var id: String { rawValue }
     func match(_ s: AgentState) -> Bool {
         switch self {
         case .all: return true
+        case .waiting: return s == .waiting
         case .running: return s == .running
         case .background: return s == .background
         case .done: return s == .doneUnseen
@@ -412,10 +415,10 @@ struct SessionsView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(maxWidth: 480)
+                .frame(maxWidth: 560)
                 Spacer()
                 Button("全部标为已看") { model.markAllSeen() }
-                    .disabled(model.doneCount + model.turnEndUnseenCount == 0)
+                    .disabled(model.unseenDoneCount == 0)
             }
             .padding(.horizontal, 24)
             .padding(.bottom, 14)
@@ -709,6 +712,7 @@ struct StatTile<Content: View>: View {
 extension AgentState {
     var color: Color {
         switch self {
+        case .waiting: return .pink
         case .running: return .orange
         case .background: return AgentState.backgroundTint
         case .doneUnseen: return .green

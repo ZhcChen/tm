@@ -63,9 +63,11 @@ final class IslandUI: ObservableObject {
     }
     static let sideWidth: CGFloat = 62
 
-    /// 同时有前台运行和后台运行时，左侧要放两组计数，加宽一些。
+    /// 任一侧需要放两组计数时加宽，保持刘海两侧对称不拥挤。
     static func side(_ model: StatusModel) -> CGFloat {
-        model.runningCount > 0 && model.backgroundCount > 0 && AppSettings.shared.showBackgroundCount ? 92 : sideWidth
+        let leftDouble = model.runningCount > 0 && model.backgroundCount > 0 && AppSettings.shared.showBackgroundCount
+        let rightDouble = model.waitingCount > 0 && (model.doneCount > 0 || model.turnEndUnseenCount > 0)
+        return (leftDouble || rightDouble) ? 92 : sideWidth
     }
     static let rowHeight: CGFloat = 46
     static let expandedWidth: CGFloat = 500
@@ -91,6 +93,13 @@ final class IslandUI: ObservableObject {
         let s = size(model: model)
         let f = metrics.screenFrame
         return NSRect(x: f.midX - s.width / 2, y: f.maxY - s.height, width: s.width, height: s.height)
+    }
+
+    /// 折叠状态下触发展开的区域：只有顶部灵动岛本体（刘海高度），不含下方的完成提示条。
+    func expandHitRect(model: StatusModel) -> NSRect {
+        let s = shapeRect(model: model)
+        let h = metrics.notchHeight
+        return NSRect(x: s.minX, y: s.maxY - h, width: s.width, height: h)
     }
 }
 
@@ -124,6 +133,7 @@ final class IslandController {
     private var panel: IslandPanel!
     private var monitors: [Any] = []
     private var collapseWork: DispatchWorkItem?
+    private var lastShapeSize: CGSize?
     private var cancellables = Set<AnyCancellable>()
     private lazy var mainWindow = MainWindowController(model: model)
 
@@ -164,10 +174,17 @@ final class IslandController {
         }) {
             monitors.append(l)
         }
-        // 尺寸变化（条目数、提示）后重新判断命中区域
-        model.objectWillChange
+        // 仅在面板尺寸实际变化时重新判断命中区域，避免每轮刷新空跑。
+        model.$items.map { _ in () }
+            .merge(with: model.$flash.map { _ in () }, model.$lastError.map { _ in () })
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.updateHover() }
+            .sink { [weak self] _ in
+                guard let self else { return }
+                let s = self.ui.size(model: self.model)
+                guard s != self.lastShapeSize else { return }
+                self.lastShapeSize = s
+                self.updateHover()
+            }
             .store(in: &cancellables)
 
         model.start()
@@ -216,7 +233,8 @@ final class IslandController {
             IslandCursor.apply()
             collapseWork?.cancel()
             collapseWork = nil
-            if !ui.expanded {
+            // 折叠时只有鼠标进入顶部灵动岛本体才展开；提示条上只响应点击，不展开整个列表
+            if !ui.expanded, ui.expandHitRect(model: model).insetBy(dx: -2, dy: -2).contains(p) {
                 withAnimation(IslandUI.expandAnimation) { ui.expanded = true }
             }
         } else {

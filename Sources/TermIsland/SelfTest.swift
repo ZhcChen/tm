@@ -43,15 +43,49 @@ enum SelfTest {
         Case(name: "Oh My Pi 带标题前缀运行", agent: .omp, title: "🔵 π ⠋ 重构解析器",
              tail: [], expect: .running),
         Case(name: "Oh My Pi 等待用户", agent: .omp, title: "π ! 需要授权",
-             tail: ["Subagents · 1 running"], expect: .idle),
+             tail: ["Subagents · 1 running"], expect: .waiting),
         Case(name: "Oh My Pi 空闲", agent: .omp, title: "π > 重构解析器",
              tail: ["π > 重构解析器"], expect: .idle),
         Case(name: "Oh My Pi 回合结束、子代理仍在跑", agent: .omp, title: "π > 重构解析器",
              tail: ["Subagents · 2 running", "π > 重构解析器"], expect: .background),
         Case(name: "Oh My Pi 回合结束、后台 job 仍在跑", agent: .omp, title: "π > 重构解析器",
              tail: ["⚙ 1", "π > 重构解析器"], expect: .background),
+        Case(name: "Oh My Pi 徽标为 0 不误判后台", agent: .omp, title: "π > 重构解析器",
+             tail: ["Subagents · 0 running", "AG 0 bg 0"], expect: .idle),
+        Case(name: "Oh My Pi 正文提到 bg/AG 不误判后台", agent: .omp, title: "π > 重构解析器",
+             tail: ["日志 bg 1 AG 2", "正常输出行", "π > 重构解析器"], expect: .idle),
+        Case(name: "Oh My Pi 状态栏 bg 1", agent: .omp, title: "π > 重构解析器",
+             tail: ["bg 1"], expect: .background),
         Case(name: "Oh My Pi 关闭标题状态时用尾部兜底", agent: .omp, title: "π: 重构解析器",
              tail: ["⎋ Working…"], expect: .running),
+        Case(name: "Antigravity 前台运行", agent: .agy, title: "终端",
+             tail: ["● Running (sleep 60) (ctrl+o to expand)", "⡿  Running command...",
+                    "────────", "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+                    "────────", "esc to cancel    auto · Gemini Neon · high"], expect: .running),
+        Case(name: "Antigravity 等待用户选择（⚑ 1 needs you）", agent: .agy, title: "终端",
+             tail: ["  ↑/↓ Navigate · enter Select · esc Skip · ctrl+r Review",
+                    "────────",
+                    "esc to cancel   auto · Gemini Helium · xhigh · ⚑ 1 needs you · alt+[ agents"],
+             expect: .waiting),
+        Case(name: "Antigravity 回合结束、后台任务仍在跑", agent: .agy, title: "终端",
+             tail: ["  ● [17:02:03] sleep 60 running", "────────", ">", "────────",
+                    "? for shortcuts   auto · Gemini Neon · high · 1 task(s) · /tasks"],
+             expect: .background),
+        Case(name: "Antigravity 回合结束、多个 subagent 仍在跑", agent: .agy, title: "终端",
+             tail: ["  ● Agent(self: 开发者) · Gemini Helium  Reading file · 2m12s", "────────",
+                    "? for shortcuts   auto · Gemini Helium · xhigh · 4 subagents · /agents"],
+             expect: .background),
+        Case(name: "Antigravity 回合结束、1 个 subagent 与 1 个后台任务并存", agent: .agy, title: "终端",
+             tail: ["────────", ">", "────────",
+                    "? for shortcuts   auto · Gemini Helium · xhigh · 1 task(s) · /tasks · 1 subagent · /agents"],
+             expect: .background),
+        Case(name: "Antigravity 正文提到 subagents/esc 不误判", agent: .agy, title: "终端",
+             tail: ["示例：4 subagents · /agents 与 esc to cancel", "────────", ">", "────────",
+                    "? for shortcuts   auto · Gemini Helium · xhigh"],
+             expect: .idle),
+        Case(name: "Antigravity 空闲", agent: .agy, title: "终端",
+             tail: ["────────", ">", "────────", "? for shortcuts   auto · Gemini Neon · high"],
+             expect: .idle),
     ]
 
     // MARK: 状态机场景
@@ -145,14 +179,35 @@ enum SelfTest {
                          bgDetail: nil, unseen: false, isFront: false, reason: "", processes: [])
             }
             let list = [item("zeta", .idle, ago: 5), item("Alpha", .idle, ago: 50), item("item10", .running, ago: 1),
-                        item("item2", .running, ago: 100), item("beta", .doneUnseen, ago: 30), item("mid", .background, ago: 9)]
+                        item("item2", .running, ago: 100), item("beta", .doneUnseen, ago: 30), item("mid", .background, ago: 9),
+                        item("ask", .waiting, ago: 3)]
             let byName = list.sorted { StatusModel.order($0, $1, mode: .name) }.map(\.project)
-            check("E 名称：完成→运行→后台→空闲，组内 A→Z 且数字按数值",
-                  byName == ["beta", "item2", "item10", "mid", "Alpha", "zeta"])
+            check("E 名称：等你→完成→运行→后台→空闲，组内 A→Z 且数字按数值",
+                  byName == ["ask", "beta", "item2", "item10", "mid", "Alpha", "zeta"])
             let byRecent = list.sorted { StatusModel.order($0, $1, mode: .recent) }.map(\.project)
-            check("E 最近变化在前", byRecent == ["beta", "item10", "item2", "mid", "zeta", "Alpha"])
+            check("E 最近变化在前", byRecent == ["ask", "beta", "item10", "item2", "mid", "zeta", "Alpha"])
             let byLongest = list.sorted { StatusModel.order($0, $1, mode: .longest) }.map(\.project)
-            check("E 持续最久在前", byLongest == ["beta", "item2", "item10", "mid", "Alpha", "zeta"])
+            check("E 持续最久在前", byLongest == ["ask", "beta", "item2", "item10", "mid", "Alpha", "zeta"])
+        }
+        // G：Antigravity 运行 → 等你处理（提醒但不记完成）→ 继续运行 → 空闲完成
+        do {
+            let m = StatusModel(); m.muted = true
+            let agySnap: ([String]) -> [TabSnapshot] = { tail in
+                [TabSnapshot(wid: 2, widx: 2, wname: "dpg — agy", mini: false, ti: 1, tty: "/dev/ttysA",
+                             title: "终端", procs: ["login", "-zsh", "agy"], selected: true, tail: tail)]
+            }
+            m.apply(agySnap(["────────", "? for shortcuts   auto · Gemini Helium · xhigh"]))
+            m.apply(agySnap(["────────", "esc to cancel   auto · Gemini Helium · xhigh"]))
+            check("G agy 运行中", m.items[0].state == .running)
+            m.apply(agySnap(["────────", "esc to cancel   auto · Gemini Helium · xhigh · ⚑ 1 needs you · alt+[ agents"]))
+            check("G agy 进入等你处理并弹出 waiting 提醒",
+                  m.items[0].state == .waiting && m.waitingCount == 1 && m.flash?.kind == .waiting)
+            check("G 等你处理不计入完成记录", m.history.isEmpty)
+            m.apply(agySnap(["────────", "esc to cancel   auto · Gemini Helium · xhigh"]))
+            check("G 用户回应后回到运行中", m.items[0].state == .running && m.waitingCount == 0)
+            m.apply(agySnap(["────────", "? for shortcuts   auto · Gemini Helium · xhigh"]))
+            m.apply(agySnap(["────────", "? for shortcuts   auto · Gemini Helium · xhigh"]))
+            check("G 最终完成未看并记入历史", m.items[0].state == .doneUnseen && m.history.count == 1)
         }
         return ok
     }
@@ -180,6 +235,27 @@ enum SelfTest {
               !AgentProcessProbe.isOMP(comm: "bun", args: "bun run omp"))
         check("进程识别：bunx omp",
               AgentProcessProbe.isOMP(comm: "bunx", args: "bunx omp --offline"))
+        check("进程识别：agy（Antigravity CLI）",
+              AgentProcessProbe.isKnownAgent(comm: "agy", args: "/Users/chen/.local/bin/agy")
+                && StatusModel.detectAgent(["login", "-zsh", "agy"]) == .agy)
+        check("Antigravity 默认/残留 OMP 标题视为空，自定义标题保留",
+              StatusModel.cleanTitle("终端", agent: .agy) == ""
+                && StatusModel.cleanTitle("Terminal", agent: .agy) == ""
+                && StatusModel.cleanTitle("π > 📊 ANALYZ: Analyze project structure", agent: .agy) == ""
+                && StatusModel.cleanTitle("部署排查", agent: .agy) == "部署排查")
+        let agySubReason = StatusModel.judge(
+            agent: .agy, title: "终端",
+            tail: ["────────", "? for shortcuts   auto · Gemini Helium · xhigh · 4 subagents · /agents"]).1
+        let agyBothReason = StatusModel.judge(
+            agent: .agy, title: "终端",
+            tail: ["────────", "? for shortcuts   auto · Gemini Helium · xhigh · 1 task(s) · /tasks · 1 subagent · /agents"]).1
+        let agyNeedsYou = StatusModel.judge(
+            agent: .agy, title: "终端",
+            tail: ["────────", "esc to cancel   auto · Gemini Helium · xhigh · ⚑ 1 needs you · alt+[ agents"]).0
+        check("Antigravity 后台摘要：4 subagents / 1 task + 1 subagent；needs you 为 waiting",
+              StatusModel.bgDetail(from: agySubReason) == "4 subagents"
+                && StatusModel.bgDetail(from: agyBothReason) == "1 task / 1 subagent"
+                && agyNeedsYou == .waiting)
         let parsed = AgentProcessProbe.parse(
             "123 ttys001 bun            bun /Users/chen/.bun/bin/omp --offline\n")
         check("进程识别：解析 ps 的 ucomm 与 args",

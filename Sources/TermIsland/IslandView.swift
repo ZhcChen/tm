@@ -61,13 +61,17 @@ struct IslandView: View {
             Spacer(minLength: ui.metrics.notchWidth - 20)
 
             HStack(spacing: 5) {
+                if model.waitingCount > 0 {
+                    Image(systemName: "flag.fill").foregroundStyle(.pink)
+                    Text("\(model.waitingCount)").foregroundStyle(.pink)
+                }
                 if model.doneCount > 0 {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                    Text("\(model.doneCount + model.turnEndUnseenCount)").foregroundStyle(.green)
+                    Text("\(model.unseenDoneCount)").foregroundStyle(.green)
                 } else if model.turnEndUnseenCount > 0 {
                     Image(systemName: "bell.fill").foregroundStyle(AgentState.backgroundTint)
                     Text("\(model.turnEndUnseenCount)").foregroundStyle(AgentState.backgroundTint)
-                } else if model.agentCount > 0 {
+                } else if model.waitingCount == 0 && model.agentCount > 0 {
                     Image(systemName: "terminal").foregroundStyle(.secondary)
                     Text("\(model.agentCount)").foregroundStyle(.secondary)
                 }
@@ -131,16 +135,21 @@ struct IslandView: View {
     private var footer: some View {
         HStack(spacing: 10) {
             HStack(spacing: 10) {
+                if model.waitingCount > 0 {
+                    FooterStat(color: .pink, value: model.waitingCount, label: "等你")
+                }
                 FooterStat(color: .orange, value: model.runningCount, label: "运行")
                 if model.backgroundCount > 0 {
                     FooterStat(color: AgentState.backgroundTint, value: model.backgroundCount, label: "后台")
                 }
-                FooterStat(color: .green, value: model.doneCount, label: "完成未看")
+                FooterStat(color: .green, value: model.unseenDoneCount, label: "未看")
                 FooterStat(color: .gray, value: model.agentCount, label: "共")
             }
             Spacer(minLength: 8)
             Button {
+                IslandCursor.reset()
                 withAnimation(IslandUI.expandAnimation) { settings.islandGrid.toggle() }
+                IslandCursor.apply()
             } label: {
                 Image(systemName: settings.islandGrid ? "list.bullet" : "square.grid.3x2")
                     .frame(width: 30, height: 30)
@@ -254,6 +263,7 @@ struct ItemRow: View {
     private func statusText(now: Date) -> String {
         let d = formatDuration(now.timeIntervalSince(item.since))
         switch item.state {
+        case .waiting: return "等你处理 \(d)"
         case .running: return "运行中 \(d)"
         case .background: return "后台 \(item.bgDetail ?? "任务") · \(d)"
         case .doneUnseen: return "完成 \(d)前"
@@ -262,14 +272,7 @@ struct ItemRow: View {
         }
     }
 
-    private var statusColor: Color {
-        switch item.state {
-        case .running: return .orange
-        case .background: return AgentState.backgroundTint
-        case .doneUnseen: return .green
-        default: return .secondary
-        }
-    }
+    private var statusColor: Color { item.state.color }
 }
 
 /// 网格视图的小卡片：状态、目录、agent、时长；会话标题放在悬停提示里。
@@ -289,7 +292,7 @@ struct GridTile: View {
                         .lineLimit(1)
                     Spacer(minLength: 0)
                     if item.needsAttention && !hover {
-                        Circle().fill(item.state == .doneUnseen ? Color.green : AgentState.backgroundTint)
+                        Circle().fill(item.state == .waiting ? Color.pink : (item.state == .doneUnseen ? Color.green : AgentState.backgroundTint))
                             .frame(width: 6, height: 6)
                     }
                 }
@@ -334,6 +337,7 @@ struct GridTile: View {
     private func shortStatus(now: Date) -> String {
         let d = formatDuration(now.timeIntervalSince(item.since))
         switch item.state {
+        case .waiting: return "等你 \(d)"
         case .running: return "运行 \(d)"
         case .background: return "后台 \(d)"
         case .doneUnseen: return "完成 \(d)前"
@@ -379,19 +383,41 @@ struct FlashRow: View {
     let event: FlashEvent
     var body: some View {
         let item = event.item
-        let turnEnd = event.kind == .turnEnded
-        HStack(spacing: 10) {
-            Image(systemName: turnEnd ? "bell.circle.fill" : "checkmark.circle.fill")
+        let title: String
+        let icon: String
+        let tint: Color
+        let subtitle: String?
+        let subtitleColor: Color
+        switch event.kind {
+        case .waiting:
+            title = "\(item.project) 等你处理"
+            icon = "flag.circle.fill"
+            tint = .pink
+            subtitle = item.title.isEmpty ? "等待你选择或确认" : item.title
+            subtitleColor = .pink
+        case .turnEnded:
+            title = "\(item.project) 回合结束"
+            icon = "bell.circle.fill"
+            tint = AgentState.backgroundTint
+            subtitle = "后台 \(item.bgDetail ?? "任务") 仍在运行"
+            subtitleColor = AgentState.backgroundTint
+        case .completed:
+            title = "\(item.project) 已完成"
+            icon = "checkmark.circle.fill"
+            tint = .green
+            subtitle = item.title.isEmpty ? nil : item.title
+            subtitleColor = .secondary
+        }
+        return HStack(spacing: 10) {
+            Image(systemName: icon)
                 .font(.system(size: 18))
-                .foregroundStyle(turnEnd ? AgentState.backgroundTint : .green)
+                .foregroundStyle(tint)
             VStack(alignment: .leading, spacing: 1) {
-                Text(turnEnd ? "\(item.project) 回合结束" : "\(item.project) 已完成")
+                Text(title)
                     .font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
-                if turnEnd {
-                    Text("后台 \(item.bgDetail ?? "任务") 仍在运行")
-                        .font(.system(size: 11)).foregroundStyle(AgentState.backgroundTint)
-                } else if !item.title.isEmpty {
-                    Text(item.title).font(.system(size: 11)).foregroundStyle(.secondary)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 11)).foregroundStyle(subtitleColor)
                 }
             }
             .lineLimit(1)
@@ -400,6 +426,8 @@ struct FlashRow: View {
         .padding(.horizontal, 18)
         .frame(height: 52)
         .contentShape(Rectangle())
+        .onHover { IslandCursor.hoverClickable($0) }
+        .onDisappear { IslandCursor.reset(); IslandCursor.apply() }
     }
 }
 
@@ -425,6 +453,8 @@ struct StateIcon: View {
     let state: AgentState
     var body: some View {
         switch state {
+        case .waiting:
+            Image(systemName: "flag.fill").resizable().scaledToFit().foregroundStyle(.pink)
         case .running:
             Spinner(color: .orange)
         case .background:
