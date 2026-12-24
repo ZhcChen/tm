@@ -181,6 +181,11 @@ struct MainView: View {
                     .font(.system(size: 13))
                     .foregroundStyle(.primary)
                 Text("TermIsland").font(.system(size: 15, weight: .semibold))
+                if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                    Text("v\(version)")
+                        .font(.system(size: 11, design: .rounded))
+                        .foregroundStyle(.secondary)
+                }
             }
             .padding(.horizontal, 20)
             .padding(.top, 22)

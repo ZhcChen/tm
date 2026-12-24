@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # 构建 TermIsland.app（release），输出到 build/TermIsland.app
-# 可选环境变量：VERSION（默认 0.1.0）、BUILD_NUMBER（默认 1）、
+# 可选环境变量：VERSION（默认取最新 git v* tag，否则 0.1.0）、BUILD_NUMBER（默认 1）、
 #               ARCH=arm64|x86_64（指定单一架构；不设则按本机架构编译）
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VERSION="${VERSION:-0.1.0}"
+if [ -z "${VERSION:-}" ]; then
+  LATEST_TAG="$(git describe --tags --match 'v*' --abbrev=0 2>/dev/null || true)"
+  VERSION="${LATEST_TAG#v}"
+  VERSION="${VERSION:-0.1.0}"
+fi
 BUILD_NUMBER="${BUILD_NUMBER:-1}"
 case "${ARCH:-}" in
   "") ARCH_FLAGS=() ;;
