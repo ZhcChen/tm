@@ -13,6 +13,7 @@ enum EditorLauncher {
     static let known: [(String, String)] = [
         ("com.microsoft.VSCode", "Visual Studio Code"),
         ("com.microsoft.VSCodeInsiders", "VS Code Insiders"),
+        ("com.rokartur.rscode", "RSCode"),
         ("com.todesktop.230313mixtzn", "Cursor"),
         ("com.exafunction.windsurf", "Windsurf"),
         ("dev.zed.Zed", "Zed"),

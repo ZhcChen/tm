@@ -599,7 +599,7 @@ struct SettingsView: View {
                     Spacer()
                     Button("选择应用…") { EditorLauncher.chooseCustomApp() }
                 }
-                Text("灵动岛里悬停某一行时点 📁 按钮，或右键选择「打开目录」；目录取自该终端里 agent 进程的工作目录。")
+                Text("灵动岛里悬停某一行时点 📁 按钮，或右键选择「打开目录」；目录取自该终端里 agent 进程（无则 shell）的工作目录。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("启动") {
