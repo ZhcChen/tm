@@ -32,6 +32,12 @@ enum SelfTest {
              tail: ["› Ask Codex to do anything", "Qwen4 · main", "← for agents · ? for shortcuts"], expect: .idle),
         Case(name: "OpenCode 空闲", agent: .opencode, title: "OC | x",
              tail: ["┃  Build · DeepSeek", "~/apps/ds"], expect: .idle),
+        Case(name: "OpenCode 回合结束、后台 shell 仍在跑", agent: .opencode, title: "OC | x",
+             tail: ["┃  Build · GLM-5.3-Flash OpenCode Go · max",
+                    "  ~/code/ixxx:main   ↓ 1 shell · 265.3K (27%)  ctrl+p commands"], expect: .background),
+        Case(name: "OpenCode 后台计数为 0 或正文提及不误判", agent: .opencode, title: "OC | x",
+             tail: ["示例：↓ 1 shell", "┃  Build · DeepSeek",
+                    "  ~/apps/ds   ↓ 0 shell · ctrl+p commands"], expect: .idle),
         Case(name: "Oh My Pi 前台运行（居中盲文）", agent: .omp, title: "π ⠙ 重构解析器",
              tail: ["π ⠙ 重构解析器"], expect: .running),
         Case(name: "Oh My Pi 前台运行（脉冲）", agent: .omp, title: "π ◔ 重构解析器",
@@ -263,6 +269,13 @@ enum SelfTest {
         check("进程识别：只有 omp 或已解析的 bun 才算 agent",
               StatusModel.detectAgent(["login", "zsh", "omp"]) == .omp
                 && StatusModel.detectAgent(["login", "zsh", "bun"]) == .none)
+        check("编辑器识别：RSCode 预设",
+              EditorLauncher.name(for: "com.rokartur.rscode") == "RSCode")
+        let ocBgReason = StatusModel.judge(
+            agent: .opencode, title: "OC | x",
+            tail: ["  ~/code/ixxx:main   ↓ 1 shell · 265.3K (27%)  ctrl+p commands"]).1
+        check("OpenCode 后台摘要：1 shell",
+              StatusModel.bgDetail(from: ocBgReason) == "1 shell")
         check("OMP 标题：运行",
               StatusModel.cleanTitle("π ⠙ 重构解析器", agent: .omp) == "重构解析器")
         check("OMP 标题：带前缀",

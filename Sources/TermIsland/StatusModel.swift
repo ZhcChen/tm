@@ -498,6 +498,8 @@ final class StatusModel: ObservableObject {
             return ompBackgroundSignal(tail)
         case .agy:
             return agyBackgroundSignal(tail)
+        case .opencode:
+            return opencodeBackgroundSignal(tail)
         default:
             break
         }
@@ -626,6 +628,26 @@ final class StatusModel: ObservableObject {
             }
         }
         return nil
+    }
+
+    private static let opencodeBgRegex = try! NSRegularExpression(
+        pattern: #"(?i)↓\s*(\d+)\s+(shells?|agents?|subagents?|tasks?|jobs?)\b"#)
+
+    /// OpenCode 回合结束后，底部状态栏会显示 "↓ 1 shell · 265.3K (27%)  ctrl+p commands"。
+    /// 只扫最后 2 行状态栏，避免正文引用误判。
+    private static func opencodeBackgroundSignal(_ tail: [String]) -> String? {
+        var parts: [String] = []
+        for line in tail.suffix(2) {
+            let nsRange = NSRange(line.startIndex..., in: line)
+            for hit in opencodeBgRegex.matches(in: line, range: nsRange) {
+                guard let nRange = Range(hit.range(at: 1), in: line),
+                      let kindRange = Range(hit.range(at: 2), in: line),
+                      let n = Int(line[nRange]), n > 0 else { continue }
+                parts.append("\(n) \(line[kindRange].lowercased())")
+            }
+        }
+        guard !parts.isEmpty else { return nil }
+        return "状态栏含后台任务「\(parts.joined(separator: " / "))」"
     }
 
     private static let ompSubagentsRegex = try! NSRegularExpression(
