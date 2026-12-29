@@ -251,7 +251,7 @@ struct ItemRow: View {
         }
         .buttonStyle(.plain)
         .overlay(alignment: .trailing) {
-            if hover && item.agent != .none {
+            if hover {
                 OpenDirButton(item: item, controller: controller)
                     .padding(.trailing, 8)
             }
@@ -324,7 +324,7 @@ struct GridTile: View {
         }
         .buttonStyle(.plain)
         .overlay(alignment: .topTrailing) {
-            if hover && item.agent != .none {
+            if hover {
                 OpenDirButton(item: item, controller: controller, compact: true)
                     .padding(.top, 6).padding(.trailing, 6)
             }
@@ -435,7 +435,7 @@ struct ErrorRow: View {
     let message: String
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "lock.fill").foregroundStyle(.yellow)
+            Image(systemName: isPermission ? "lock.fill" : "exclamationmark.triangle.fill").foregroundStyle(.yellow)
             VStack(alignment: .leading, spacing: 1) {
                 Text(isPermission ? "需要授权读取「终端」" : "读取终端状态失败")
                     .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
@@ -446,7 +446,7 @@ struct ErrorRow: View {
         }
         .padding(.horizontal, 8)
     }
-    private var isPermission: Bool { message.contains("-1743") || message.contains("Not authorized") || message.contains("不允许") }
+    private var isPermission: Bool { TerminalProbe.isPermissionError(message) }
 }
 
 struct StateIcon: View {

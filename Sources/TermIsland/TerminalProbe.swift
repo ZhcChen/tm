@@ -21,7 +21,9 @@ enum TerminalProbe {
 
     /// 批量读取：每项属性一次 Apple Event 取回所有窗口 / 标签页（嵌套数组），
     /// 比逐个标签页读取快一个数量级（23 个终端约 1.8s → 0.15s）。
-    /// 读取途中有窗口开关导致各数组长度不一致时返回 "MISMATCH"，由调用方退回逐个读取。
+    /// - 单个异常标签页（例如 Terminal.app 对某标签页 contents() 抛 -10000）时，
+    ///   仅降级为逐个读取 agent 标签页的 contents，不拖垮整批结果。
+    /// - 读取途中有窗口开关导致各数组长度不一致时返回 "MISMATCH"，由调用方退回逐个读取。
     private static let batchScript = """
     (() => {
       const T = Application('Terminal');
@@ -33,18 +35,48 @@ enum TerminalProbe {
       const n = ids.length;
       if ([names, idx, mini, ttys, titles, procs, sel].some(a => a.length !== n)) return 'MISMATCH';
       for (let i = 0; i < n; i++) {
+        if (!Array.isArray(ttys[i])) return 'MISMATCH';
         const m = ttys[i].length;
-        if ([titles[i], procs[i], sel[i]].some(a => a.length !== m)) return 'MISMATCH';
+        if ([titles[i], procs[i], sel[i]].some(a => !Array.isArray(a) || a.length !== m)) return 'MISMATCH';
       }
-      const needContents = procs.some(ws => ws.some(p => p.some(x => agents.includes(x))));
-      const contents = needContents ? W.tabs.contents() : null;
-      if (contents && (contents.length !== n || contents.some((c, i) => c.length !== ttys[i].length))) return 'MISMATCH';
+      const needContents = procs.some(ws => ws.some(p => Array.isArray(p) && p.some(x => agents.includes(x))));
+      let contents = null;
+      let bulkContentsFailed = false;
+      if (needContents) {
+        try {
+          contents = W.tabs.contents();
+          if (!Array.isArray(contents) || contents.length !== n
+              || contents.some((c, i) => !Array.isArray(c) || c.length !== ttys[i].length)) {
+            bulkContentsFailed = true;
+          }
+        } catch (e) {
+          bulkContentsFailed = true;
+        }
+      }
       const out = [];
-      for (let i = 0; i < n; i++) for (let j = 0; j < ttys[i].length; j++) {
-        const isAgent = procs[i][j].some(p => agents.includes(p));
-        const tail = isAgent && contents ? (contents[i][j] || '').split('\\n').filter(l => l.trim().length).slice(-10) : [];
-        out.push({ wid: ids[i], widx: idx[i], wname: names[i], mini: mini[i], ti: j + 1, tty: ttys[i][j],
-                   title: titles[i][j] || '', procs: procs[i][j], selected: sel[i][j], tail });
+      for (let i = 0; i < n; i++) {
+        if (typeof ids[i] !== 'number') continue;
+        for (let j = 0; j < ttys[i].length; j++) {
+          if (typeof ttys[i][j] !== 'string') continue;
+          const p = Array.isArray(procs[i][j]) ? procs[i][j] : [];
+          const isAgent = p.some(x => agents.includes(x));
+          let tail = [];
+          if (isAgent) {
+            let raw = null;
+            if (!bulkContentsFailed && contents) {
+              raw = contents[i][j];
+            } else {
+              try { raw = T.windows.byId(ids[i]).tabs.at(j).contents(); } catch (e) { raw = null; }
+            }
+            if (typeof raw === 'string') {
+              tail = raw.split('\\n').filter(l => l.trim().length).slice(-10);
+            }
+          }
+          out.push({ wid: ids[i], widx: Number(idx[i] || 0), wname: typeof names[i] === 'string' ? names[i] : '',
+                     mini: Boolean(mini[i]), ti: j + 1, tty: ttys[i][j],
+                     title: typeof titles[i][j] === 'string' ? titles[i][j] : '', procs: p,
+                     selected: Boolean(sel[i][j]), tail });
+        }
       }
       return JSON.stringify(out);
     })()
@@ -71,8 +103,10 @@ enum TerminalProbe {
             const isAgent = procs.some(p => agents.includes(p));
             let tail = [];
             if (isAgent) {
-              const lines = t.contents().split('\\n').filter(l => l.trim().length);
-              tail = lines.slice(-10);
+              try {
+                const lines = (t.contents() || '').split('\\n').filter(l => l.trim().length);
+                tail = lines.slice(-10);
+              } catch (e) { tail = []; }
             }
             out.push({ wid, widx, wname, mini, ti: j + 1, tty: t.tty(),
                        title: t.customTitle() || '', procs, selected: t.selected(), tail });
@@ -83,11 +117,20 @@ enum TerminalProbe {
     })()
     """
 
+    static func isPermissionError(_ message: String) -> Bool {
+        message.contains("-1743") || message.contains("Not authorized") || message.contains("不允许")
+    }
+
     /// 同步执行，调用方需放在后台线程。
     static func snapshot() -> Result<[TabSnapshot], Error> {
         var output = runOSA(language: "JavaScript", source: batchScript, timeout: 15)
-        if case .success("MISMATCH") = output {
+        switch output {
+        case .success("MISMATCH"):
             output = runOSA(language: "JavaScript", source: script, timeout: 15)
+        case .failure(let e) where !isPermissionError(e.localizedDescription):
+            output = runOSA(language: "JavaScript", source: script, timeout: 15)
+        default:
+            break
         }
         switch output {
         case .failure(let e): return .failure(e)
