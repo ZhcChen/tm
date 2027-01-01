@@ -219,7 +219,7 @@ final class StatusModel: ObservableObject {
                     self.apply(snaps)
                 case .failure(let e):
                     if self.lastError != e.localizedDescription {
-                        NSLog("TermIsland probe error: %@", e.localizedDescription)
+                        NSLog("NotchDeck probe error: %@", e.localizedDescription)
                     }
                     self.lastError = e.localizedDescription
                 }

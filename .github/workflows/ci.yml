@@ -30,19 +30,19 @@ jobs:
       - name: 判定规则与状态机自测
         run: .build/debug/TermIsland --selftest
 
-      - name: 打包 TermIsland.app
+      - name: 打包 NotchDeck.app
         env:
           VERSION: 0.0.0-ci.${{ github.run_number }}
           BUILD_NUMBER: ${{ github.run_number }}
         run: |
           ./scripts/build-app.sh
-          plutil -lint build/TermIsland.app/Contents/Info.plist
-          codesign --verify --verbose build/TermIsland.app
-          ditto -c -k --keepParent build/TermIsland.app build/TermIsland.zip
+          plutil -lint build/NotchDeck.app/Contents/Info.plist
+          codesign --verify --verbose build/NotchDeck.app
+          ditto -c -k --keepParent build/NotchDeck.app build/NotchDeck.zip
 
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
         with:
-          name: TermIsland-${{ github.sha }}
-          path: build/TermIsland.zip
+          name: NotchDeck-${{ github.sha }}
+          path: build/NotchDeck.zip
           retention-days: 14

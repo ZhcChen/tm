@@ -70,7 +70,7 @@ enum EditorLauncher {
         Task.detached(priority: .userInitiated) {
             guard let dir = workingDirectory(tty: tty) else {
                 await MainActor.run { NSSound.beep() }
-                NSLog("TermIsland: 取不到 %@ 的工作目录", tty)
+                NSLog("NotchDeck: 取不到 %@ 的工作目录", tty)
                 return
             }
             await MainActor.run { openDirectory(dir, bundleID: target) }
@@ -87,7 +87,7 @@ enum EditorLauncher {
         let config = NSWorkspace.OpenConfiguration()
         config.activates = true
         NSWorkspace.shared.open([dir], withApplicationAt: app, configuration: config) { _, error in
-            if let error { NSLog("TermIsland: 打开目录失败 %@", error.localizedDescription) }
+            if let error { NSLog("NotchDeck: 打开目录失败 %@", error.localizedDescription) }
         }
     }
 
