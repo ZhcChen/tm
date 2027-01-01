@@ -183,11 +183,12 @@ struct IslandView: View {
 
     @ViewBuilder private var menu: some View {
         Button("打开主界面…") { controller.openMain() }
+        Button("区域截图（\(settings.screenshotShortcut.displayString)）") { controller.takeScreenshot() }
         Divider()
         Toggle("显示没有 agent 的终端", isOn: $settings.showShells)
         Button("全部标为已查看") { model.markAllSeen() }
         Divider()
-        Button("退出 TermIsland") { NSApp.terminate(nil) }
+        Button("退出 NotchDeck") { NSApp.terminate(nil) }
     }
 }
 

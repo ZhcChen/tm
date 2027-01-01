@@ -188,6 +188,16 @@ final class IslandController {
             .store(in: &cancellables)
 
         model.start()
+        ScreenshotManager.shared.onBeforeCapture = { [weak self] in
+            guard let self else { return false }
+            let wasExpanded = self.ui.expanded
+            if wasExpanded { self.collapseNow() }
+            return wasExpanded
+        }
+        ScreenshotManager.shared.start()
+        if AppSettings.shared.translateEngine == .fastOCR {
+            ScreenshotOCR.warmUpInBackground(target: AppSettings.shared.translateTarget)
+        }
 
         // 最大高度设置变化时重新布置窗口画布
         AppSettings.shared.$islandMaxFraction
@@ -267,11 +277,19 @@ final class IslandController {
         withAnimation(IslandUI.collapseAnimation) { ui.expanded = false }
     }
 
-    func newTerminal() {
-        TerminalProbe.newWindow()
+    private func collapseNow() {
         collapseWork?.cancel()
         collapseWork = nil
         withAnimation(IslandUI.collapseAnimation) { ui.expanded = false }
+    }
+
+    func takeScreenshot() {
+        ScreenshotManager.shared.capture()
+    }
+
+    func newTerminal() {
+        TerminalProbe.newWindow()
+        collapseNow()
     }
 
     func openMain(_ section: MainSection = .sessions) {

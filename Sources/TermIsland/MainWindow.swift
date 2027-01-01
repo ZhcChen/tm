@@ -46,7 +46,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             w.isReleasedWhenClosed = false
             w.minSize = NSSize(width: 780, height: 440)
             w.delegate = self
-            w.title = "TermIsland"
+            w.title = "NotchDeck"
 
             // 背景：侧边栏毛玻璃，按圆角遮罩
             let effect = NSVisualEffectView()
@@ -96,7 +96,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     func windowDidResize(_ notification: Notification) { window?.invalidateShadow() }
 
     func windowWillClose(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
+        if !ScreenshotEditorController.shared.isVisible {
+            NSApp.setActivationPolicy(.accessory)
+        }
     }
 
     static func roundedMask(radius: CGFloat) -> NSImage {
@@ -180,7 +182,7 @@ struct MainView: View {
                 Image(systemName: "capsule.fill")
                     .font(.system(size: 13))
                     .foregroundStyle(.primary)
-                Text("TermIsland").font(.system(size: 15, weight: .semibold))
+                Text("NotchDeck").font(.system(size: 15, weight: .semibold))
                 if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
                     Text("v\(version)")
                         .font(.system(size: 11, design: .rounded))
@@ -551,6 +553,9 @@ struct HistoryView: View {
 
 struct SettingsView: View {
     @ObservedObject var settings: AppSettings
+    @ObservedObject private var screenshot = ScreenshotManager.shared
+    @State private var translateTestState: TranslationServiceState?
+    @State private var translateTestLatencyMs: Int?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -600,6 +605,90 @@ struct SettingsView: View {
                     Button("选择应用…") { EditorLauncher.chooseCustomApp() }
                 }
                 Text("灵动岛里悬停某一行时点 📁 按钮，或右键选择「打开目录」；目录取自该终端里 agent 进程（无则 shell）的工作目录。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("截图") {
+                Toggle("启用全局截图快捷键", isOn: $settings.screenshotEnabled)
+                HStack {
+                    Text("快捷键")
+                    Spacer()
+                    ShortcutRecorderButton(shortcut: $settings.screenshotShortcut)
+                        .disabled(!settings.screenshotEnabled)
+                    Button("恢复默认") {
+                        settings.screenshotShortcut = .defaultScreenshot
+                    }
+                    .disabled(settings.screenshotShortcut == .defaultScreenshot)
+                }
+                if let err = screenshot.registerError {
+                    Text(err).font(.caption).foregroundStyle(.red)
+                }
+                if let err = screenshot.lastCaptureError {
+                    Text(err).font(.caption).foregroundStyle(.red)
+                }
+                Toggle("截图后打开标注编辑器", isOn: $settings.screenshotEditAfterCapture)
+                Toggle("播放快门声", isOn: $settings.screenshotPlaySound)
+                Toggle("同时保存到文件夹", isOn: $settings.screenshotSaveToFile)
+                if settings.screenshotSaveToFile {
+                    HStack {
+                        Text(settings.screenshotSaveFolder)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        Button("选择目录…") { ScreenshotManager.chooseSaveFolder() }
+                    }
+                }
+                HStack {
+                    Button("立即截图") { screenshot.capture() }
+                    Button("打开「屏幕录制」设置") {
+                        NSWorkspace.shared.open(URL(string:
+                            "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+                    }
+                }
+                Text("拖拽框选区域、轻点一下直接截全屏、右键或 Esc 取消；截完支持矩形/圆圈/箭头/画笔/文字/马赛克标注，按回车完成并复制到剪贴板。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("截图翻译（OCR + 模型服务）") {
+                Picker("识别引擎", selection: $settings.translateEngine) {
+                    ForEach(TranslationEngineMode.allCases) { Text($0.label).tag($0) }
+                }
+                Picker("目标语言", selection: $settings.translateTarget) {
+                    ForEach(TranslationTarget.allCases) { Text($0.label).tag($0) }
+                }
+                TextField("服务地址", text: $settings.translateBaseURL)
+                TextField("模型名称", text: $settings.translateModel)
+                TextField("钥匙串服务名", text: $settings.translateKeychainService)
+                SecureField("自定义 API Key（留空读钥匙串）", text: $settings.translateAPIKey)
+                HStack(spacing: 10) {
+                    Button("测试连接") {
+                        let config = settings.translationConfig
+                        translateTestState = .checking
+                        translateTestLatencyMs = nil
+                        Task {
+                            let t0 = Date()
+                            let state = await TranslationClient.checkAvailability(config: config)
+                            let ms = Int(Date().timeIntervalSince(t0) * 1000)
+                            await MainActor.run {
+                                translateTestState = state
+                                translateTestLatencyMs = ms
+                            }
+                        }
+                    }
+                    switch translateTestState {
+                    case .checking:
+                        ProgressView().controlSize(.small)
+                        Text("检测中…").font(.caption).foregroundStyle(.secondary)
+                    case .available(let model):
+                        Text("在线 · \(model)\(translateTestLatencyMs.map { " (\($0)ms)" } ?? "")")
+                            .font(.caption).foregroundStyle(.green)
+                    case .unavailable(let reason):
+                        Text(reason).font(.caption).foregroundStyle(.red).lineLimit(1)
+                    case nil:
+                        EmptyView()
+                    }
+                }
+                Text("打开截图编辑器时后台预热 OCR，点「翻译」（或按 T）先本地过滤已有目标语言/代码与去重，再单次 SSE 流式逐行覆盖译文；OCR 空检出时自动回退 1 次 AI 视觉识别。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("启动") {

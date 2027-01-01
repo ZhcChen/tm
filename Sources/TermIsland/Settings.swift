@@ -39,6 +39,41 @@ final class AppSettings: ObservableObject {
     @Published var editorBundleID: String { didSet { d.set(editorBundleID, forKey: "editorBundleID") } }
     /// 同一状态分组内的排序方式
     @Published var sortMode: SortMode { didSet { d.set(sortMode.rawValue, forKey: "sortMode") } }
+    /// 是否启用全局截图快捷键
+    @Published var screenshotEnabled: Bool { didSet { d.set(screenshotEnabled, forKey: "screenshotEnabled") } }
+    /// 全局截图快捷键（默认 ⇧⌘X）
+    @Published var screenshotShortcut: ShortcutSpec {
+        didSet {
+            if let data = try? JSONEncoder().encode(screenshotShortcut) {
+                d.set(data, forKey: "screenshotShortcut")
+            }
+        }
+    }
+    /// 截图后是否打开标注编辑器（默认开启；关闭则直接复制到剪贴板）
+    @Published var screenshotEditAfterCapture: Bool { didSet { d.set(screenshotEditAfterCapture, forKey: "screenshotEditAfterCapture") } }
+    /// 截图完成时是否播放系统快门声（默认静音）
+    @Published var screenshotPlaySound: Bool { didSet { d.set(screenshotPlaySound, forKey: "screenshotPlaySound") } }
+    /// 截图时是否同时保存 PNG 到文件夹（默认仅复制到剪贴板）
+    @Published var screenshotSaveToFile: Bool { didSet { d.set(screenshotSaveToFile, forKey: "screenshotSaveToFile") } }
+    /// 截图保存目录
+    @Published var screenshotSaveFolder: String { didSet { d.set(screenshotSaveFolder, forKey: "screenshotSaveFolder") } }
+    /// 截图翻译接口地址（OpenAI 兼容，默认本机 omp/qwen4）
+    @Published var translateBaseURL: String { didSet { d.set(translateBaseURL, forKey: "translateBaseURL") } }
+    /// 截图翻译模型名
+    @Published var translateModel: String { didSet { d.set(translateModel, forKey: "translateModel") } }
+    /// 截图翻译钥匙串服务名（如 inkling-api-key，不存明文密钥）
+    @Published var translateKeychainService: String {
+        didSet {
+            d.set(translateKeychainService, forKey: "translateKeychainService")
+            TranslationClient.clearKeyCache()
+        }
+    }
+    /// 可选自定义 API Key（留空则优先从钥匙串读取）
+    @Published var translateAPIKey: String { didSet { d.set(translateAPIKey, forKey: "translateAPIKey") } }
+    /// 截图翻译目标语言
+    @Published var translateTarget: TranslationTarget { didSet { d.set(translateTarget.rawValue, forKey: "translateTarget") } }
+    /// 截图翻译识别引擎（极速 OCR 预热 + 流式翻译 / AI 视觉整图 VLM）
+    @Published var translateEngine: TranslationEngineMode { didSet { d.set(translateEngine.rawValue, forKey: "translateEngine") } }
     @Published private(set) var launchAtLogin: Bool = false
     @Published private(set) var launchAtLoginError: String?
 
@@ -59,6 +94,14 @@ final class AppSettings: ObservableObject {
             "pollInterval": 1.5, "playSound": true, "soundName": "Glass",
             "flashOnComplete": true, "showShells": false, "collapseDelay": 0.04,
             "notifyTurnEnd": true, "showBackgroundCount": true, "islandMaxFraction": 0.75, "islandGrid": false, "editorBundleID": "com.microsoft.VSCode", "sortMode": "name",
+            "screenshotEnabled": true, "screenshotEditAfterCapture": true, "screenshotPlaySound": false, "screenshotSaveToFile": false,
+            "screenshotSaveFolder": (NSHomeDirectory() as NSString).appendingPathComponent("Desktop"),
+            "translateBaseURL": "http://127.0.0.1:28180/v1",
+            "translateModel": "qwen4-35b-a3b",
+            "translateKeychainService": "inkling-api-key",
+            "translateAPIKey": "",
+            "translateTarget": TranslationTarget.zhCN.rawValue,
+            "translateEngine": TranslationEngineMode.fastOCR.rawValue,
         ])
         pollInterval = d.double(forKey: "pollInterval")
         playSound = d.bool(forKey: "playSound")
@@ -72,6 +115,24 @@ final class AppSettings: ObservableObject {
         islandGrid = d.bool(forKey: "islandGrid")
         editorBundleID = d.string(forKey: "editorBundleID") ?? "com.microsoft.VSCode"
         sortMode = SortMode(rawValue: d.string(forKey: "sortMode") ?? "") ?? .name
+        screenshotEnabled = d.bool(forKey: "screenshotEnabled")
+        screenshotEditAfterCapture = d.bool(forKey: "screenshotEditAfterCapture")
+        if let data = d.data(forKey: "screenshotShortcut"),
+           let decoded = try? JSONDecoder().decode(ShortcutSpec.self, from: data), decoded.isValid {
+            screenshotShortcut = decoded
+        } else {
+            screenshotShortcut = .defaultScreenshot
+        }
+        screenshotPlaySound = d.bool(forKey: "screenshotPlaySound")
+        screenshotSaveToFile = d.bool(forKey: "screenshotSaveToFile")
+        screenshotSaveFolder = d.string(forKey: "screenshotSaveFolder")
+            ?? (NSHomeDirectory() as NSString).appendingPathComponent("Desktop")
+        translateBaseURL = d.string(forKey: "translateBaseURL") ?? "http://127.0.0.1:28180/v1"
+        translateModel = d.string(forKey: "translateModel") ?? "qwen4-35b-a3b"
+        translateKeychainService = d.string(forKey: "translateKeychainService") ?? "inkling-api-key"
+        translateAPIKey = d.string(forKey: "translateAPIKey") ?? ""
+        translateTarget = TranslationTarget(rawValue: d.string(forKey: "translateTarget") ?? "") ?? .zhCN
+        translateEngine = TranslationEngineMode(rawValue: d.string(forKey: "translateEngine") ?? "") ?? .fastOCR
         refreshLaunchAtLogin()
     }
 
@@ -87,6 +148,17 @@ final class AppSettings: ObservableObject {
             launchAtLoginError = error.localizedDescription
         }
         refreshLaunchAtLogin()
+    }
+
+    var translationConfig: TranslationConfig {
+        TranslationConfig(
+            baseURL: translateBaseURL,
+            model: translateModel,
+            keychainService: translateKeychainService,
+            customAPIKey: translateAPIKey,
+            target: translateTarget,
+            engine: translateEngine
+        )
     }
 
     func previewSound() {

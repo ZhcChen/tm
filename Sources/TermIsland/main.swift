@@ -29,8 +29,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let app = NSMenu()
         app.addItem(withTitle: "打开主界面", action: #selector(AppDelegate.openMain(_:)), keyEquivalent: "0")
         app.addItem(.separator())
-        app.addItem(withTitle: "隐藏 TermIsland", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        app.addItem(withTitle: "退出 TermIsland", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        app.addItem(withTitle: "隐藏 NotchDeck", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: "退出 NotchDeck", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = app
         main.addItem(appItem)
 
@@ -67,6 +67,21 @@ if let i = CommandLine.arguments.firstIndex(of: "--cwd") {
 
 if CommandLine.arguments.contains("--selftest") {
     exit(MainActor.assumeIsolated { SelfTest.run() } ? 0 : 1)
+}
+
+if CommandLine.arguments.contains("--bench-translate") {
+    guard let sample = MainActor.assumeIsolated({ TranslationBenchmark.makeMixedDesktopScreenshot() }) else {
+        print("FAIL  无法生成基准测试图")
+        exit(1)
+    }
+    let sem = DispatchSemaphore(value: 0)
+    var ok = false
+    Task {
+        ok = await TranslationBenchmark.run(cgImage: sample.cgImage, logicalSize: sample.logicalSize)
+        sem.signal()
+    }
+    sem.wait()
+    exit(ok ? 0 : 1)
 }
 
 // 登录时自动启动：--login on|off|status（必须在 .app 包内运行）
